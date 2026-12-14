@@ -479,9 +479,22 @@ export function useRealtimeStore() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'មិនអាចចូលប្រើដោយ Google បានទេ។',
-      );
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Domain (${host || 'Vercel'}) មិនទាន់បានអនុញ្ញាតក្នុង Firebase Authentication ទេ។ សូមចូល Firebase Console -> Authentication -> Settings -> Authorized domains រួចចុច Add domain ដាក់ "${host || 'pageflow-kh.vercel.app'}"។`,
+        );
+      } else if (msg.includes('auth/popup-blocked')) {
+        setAuthError(
+          'Browser បានបិទ Pop-up ចូលគណនី Google។ សូមអនុញ្ញាត Pop-up ហើយសាកល្បងម្តងទៀត។',
+        );
+      } else if (msg.includes('auth/popup-closed-by-user')) {
+        setAuthError('ការចូលគណនី Google ត្រូវបានបិទមុនពេលបញ្ចប់។');
+      } else {
+        setAuthError(msg || 'មិនអាចចូលប្រើដោយ Google បានទេ។');
+      }
     } finally {
       setAuthBusy(false);
     }
