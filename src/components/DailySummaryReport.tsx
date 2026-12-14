@@ -25,6 +25,8 @@ interface DailySummaryReportProps {
   selectedDate: string;
   onDateChange: (date: string) => void;
   telegramAutoConfig: TelegramAutoScheduleConfig | undefined;
+  showTelegramScheduler?: boolean;
+  canEditTelegramConfig?: boolean;
   onUpdateTelegramAutoConfig: (
     patch: Partial<TelegramAutoScheduleConfig>,
   ) => Promise<TelegramAutoScheduleConfig>;
@@ -64,6 +66,8 @@ export function DailySummaryReport({
   selectedDate,
   onDateChange,
   telegramAutoConfig,
+  showTelegramScheduler = true,
+  canEditTelegramConfig = true,
   onUpdateTelegramAutoConfig,
   onTriggerTelegramAutoSend,
 }: DailySummaryReportProps) {
@@ -450,15 +454,18 @@ export function DailySummaryReport({
         </div>
       </div>
 
-      {/* Server-side Automatic Telegram PNG Scheduler */}
-      <div className="no-print">
-        <TelegramAutoSettingsCard
-          config={telegramAutoConfig}
-          selectedDate={selectedDate}
-          onUpdateConfig={onUpdateTelegramAutoConfig}
-          onTriggerAutoSend={onTriggerTelegramAutoSend}
-        />
-      </div>
+      {/* Server-side & Vercel Automatic Telegram PNG Scheduler */}
+      {showTelegramScheduler && (
+        <div className="no-print">
+          <TelegramAutoSettingsCard
+            config={telegramAutoConfig}
+            selectedDate={selectedDate}
+            canEditConfig={canEditTelegramConfig}
+            onUpdateConfig={onUpdateTelegramAutoConfig}
+            onTriggerAutoSend={onTriggerTelegramAutoSend}
+          />
+        </div>
+      )}
 
       {/* Executive Summary Grid */}
       <div className="grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">

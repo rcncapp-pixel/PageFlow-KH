@@ -1,16 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogle,
+  signOutUser,
+} from '../firebase.ts';
 import type {
+  AppUserRole,
   DailyPageMetric,
   PagePlatform,
   SalesPage,
-  ServerEvent,
   StaffMember,
   StoreData,
   TelegramAutoMode,
   TelegramAutoScheduleConfig,
+  UserProfile,
 } from '../types.ts';
 
-export type EntryInput = Omit<DailyPageMetric, 'id' | 'updatedAt'>;
+export type EntryInput = Omit<DailyPageMetric, 'id' | 'updatedAt' | 'createdAt'>;
 export type BatchEntryItemInput = Omit<EntryInput, 'date' | 'staffId'>;
 export type BatchEntryInput = {
   date: string;
@@ -22,352 +47,1075 @@ export type StaffInput = {
   role: string;
   phone: string;
   status: 'active' | 'off';
+  assignedUid?: string;
 };
 export type PageInput = {
   name: string;
   platform: PagePlatform;
   staffId: string;
+  assignedUid?: string;
   category: string;
   isActive: boolean;
 };
 
+const BOOTSTRAP_ADMIN_EMAIL = 'rcncapp@gmail.com';
+
+const DEFAULT_TELEGRAM_CONFIG: TelegramAutoScheduleConfig = {
+  enabled: false,
+  sendTime: '20:00',
+  mode: 'per_staff',
+  scale: 3,
+  sendOnSubmit: false,
+  skipIfEmpty: true,
+};
+
+function timestampToIso(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
+function makeShortId(prefix: string): string {
+  const raw =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix}_${raw}`;
+}
+
+function sanitizeInt(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(1_000_000, Math.floor(n));
+}
+
+function formatTodayDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function useRealtimeStore() {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [data, setData] = useState<StoreData>({
     staff: [],
     pages: [],
     entries: [],
+    telegramAutoConfig: DEFAULT_TELEGRAM_CONFIG,
   });
+  const [teamUsers, setTeamUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [activeClients, setActiveClients] = useState(1);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
-  const reconnectAttemptRef = useRef(0);
+  if (fatalError) {
+    throw fatalError;
+  }
 
-  const applyServerEvent = useCallback((event: ServerEvent) => {
-    setLastSyncAt(new Date().toISOString());
-    switch (event.type) {
-      case 'sync:init': {
-        setData({
-          staff: event.payload.staff,
-          pages: event.payload.pages,
-          entries: event.payload.entries,
-          telegramAutoConfig: event.payload.telegramAutoConfig,
-        });
-        setActiveClients(event.payload.activeClients);
-        setLoading(false);
-        break;
+  const triggerFatalFirestoreError = useCallback(
+    (err: unknown, op: OperationType, path: string | null) => {
+      try {
+        handleFirestoreError(err, op, path);
+      } catch (wrapped) {
+        setFatalError(
+          wrapped instanceof Error ? wrapped : new Error(String(wrapped)),
+        );
       }
-      case 'presence:count': {
-        setActiveClients(event.payload.count);
-        break;
-      }
-      case 'entry:created': {
-        setData((prev) => {
-          if (prev.entries.some((e) => e.id === event.payload.id)) return prev;
-          return { ...prev, entries: [event.payload, ...prev.entries] };
-        });
-        break;
-      }
-      case 'entries:batch_created': {
-        setData((prev) => {
-          const existingIds = new Set(prev.entries.map((e) => e.id));
-          const fresh = event.payload.filter((e) => !existingIds.has(e.id));
-          if (fresh.length === 0) return prev;
-          return { ...prev, entries: [...fresh, ...prev.entries] };
-        });
-        break;
-      }
-      case 'entry:updated': {
-        setData((prev) => ({
-          ...prev,
-          entries: prev.entries.map((e) =>
-            e.id === event.payload.id ? event.payload : e,
-          ),
-        }));
-        break;
-      }
-      case 'entry:deleted': {
-        setData((prev) => ({
-          ...prev,
-          entries: prev.entries.filter((e) => e.id !== event.payload.id),
-        }));
-        break;
-      }
-      case 'staff:created': {
-        setData((prev) => {
-          if (prev.staff.some((s) => s.id === event.payload.id)) return prev;
-          return { ...prev, staff: [...prev.staff, event.payload] };
-        });
-        break;
-      }
-      case 'staff:updated': {
-        setData((prev) => ({
-          ...prev,
-          staff: prev.staff.map((s) =>
-            s.id === event.payload.id ? event.payload : s,
-          ),
-        }));
-        break;
-      }
-      case 'staff:deleted': {
-        setData((prev) => ({
-          ...prev,
-          staff: prev.staff.filter((s) => s.id !== event.payload.id),
-        }));
-        break;
-      }
-      case 'page:created': {
-        setData((prev) => {
-          if (prev.pages.some((p) => p.id === event.payload.id)) return prev;
-          return { ...prev, pages: [...prev.pages, event.payload] };
-        });
-        break;
-      }
-      case 'page:updated': {
-        setData((prev) => ({
-          ...prev,
-          pages: prev.pages.map((p) =>
-            p.id === event.payload.id ? event.payload : p,
-          ),
-        }));
-        break;
-      }
-      case 'page:deleted': {
-        setData((prev) => ({
-          ...prev,
-          pages: prev.pages.filter((p) => p.id !== event.payload.id),
-        }));
-        break;
-      }
-      case 'telegram:config_updated': {
-        setData((prev) => ({
-          ...prev,
-          telegramAutoConfig: event.payload,
-        }));
-        break;
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
-  const fetchInitialState = useCallback(async () => {
-    try {
-      const res = await fetch('/api/state');
-      if (!res.ok) throw new Error('មិនអាចទាញយកទិន្នន័យបានទេ។');
-      const json = (await res.json()) as StoreData & { activeClients?: number };
-      setData({
-        staff: json.staff ?? [],
-        pages: json.pages ?? [],
-        entries: json.entries ?? [],
-        telegramAutoConfig: json.telegramAutoConfig,
-      });
-      if (typeof json.activeClients === 'number') {
-        setActiveClients(json.activeClients);
-      }
-      setError(null);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'មានបញ្ហាក្នុងការភ្ជាប់ទៅម៉ាស៊ីនមេ។',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  // 1. Auth & User Profile Bootstrap Listener
   useEffect(() => {
-    let unmounted = false;
-    void fetchInitialState();
+    let unsubProfile: (() => void) | null = null;
 
-    const connectWebSocket = () => {
-      if (unmounted) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      const socket = new WebSocket(wsUrl);
-      wsRef.current = socket;
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
 
-      socket.onopen = () => {
-        if (unmounted) return;
-        setWsConnected(true);
-        reconnectAttemptRef.current = 0;
-      };
+      setFirebaseUser(user);
+      setAuthError(null);
 
-      socket.onmessage = (msg) => {
-        try {
-          const event = JSON.parse(msg.data) as ServerEvent;
-          applyServerEvent(event);
-        } catch {
-          // ignore malformed messages
+      if (!user) {
+        setProfile(null);
+        setTeamUsers([]);
+        setData({
+          staff: [],
+          pages: [],
+          entries: [],
+          telegramAutoConfig: DEFAULT_TELEGRAM_CONFIG,
+        });
+        setAuthReady(true);
+        setLoading(false);
+        return;
+      }
+
+      if (!user.emailVerified) {
+        setAuthError('សូមប្រើគណនី Google ដែលបានផ្ទៀងផ្ទាត់អ៊ីមែលត្រឹមត្រូវ។');
+        setProfile(null);
+        setAuthReady(true);
+        setLoading(false);
+        return;
+      }
+
+      setLoading(true);
+      const userDocPath = `users/${user.uid}`;
+      const userRef = doc(db, 'users', user.uid);
+
+      try {
+        const snap = await getDoc(userRef);
+        if (!snap.exists()) {
+          const isBootstrapAdmin = user.email === BOOTSTRAP_ADMIN_EMAIL;
+          const displayName =
+            user.displayName?.trim().slice(0, 120) ||
+            user.email?.split('@')[0]?.slice(0, 120) ||
+            'អ្នកប្រើប្រាស់';
+          await setDoc(userRef, {
+            uid: user.uid,
+            email: user.email ?? '',
+            displayName,
+            role: isBootstrapAdmin ? 'admin' : 'staff',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
-      };
+      } catch (err) {
+        triggerFatalFirestoreError(err, OperationType.WRITE, userDocPath);
+        setAuthReady(true);
+        setLoading(false);
+        return;
+      }
 
-      socket.onclose = () => {
-        if (unmounted) return;
-        setWsConnected(false);
-        const attempt = reconnectAttemptRef.current;
-        reconnectAttemptRef.current = Math.min(attempt + 1, 5);
-        const delay = Math.min(1000 * Math.pow(1.6, attempt), 8000);
-        reconnectTimerRef.current = window.setTimeout(connectWebSocket, delay);
-      };
-
-      socket.onerror = () => {
-        socket.close();
-      };
-    };
-
-    connectWebSocket();
+      unsubProfile = onSnapshot(
+        userRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const raw = docSnap.data();
+            const resolvedRole: AppUserRole =
+              raw.role === 'admin' || raw.role === 'manager' || raw.role === 'staff'
+                ? raw.role
+                : 'staff';
+            setProfile({
+              uid: String(raw.uid ?? user.uid),
+              email: String(raw.email ?? user.email ?? ''),
+              displayName: String(raw.displayName ?? user.displayName ?? 'User'),
+              role:
+                user.email === BOOTSTRAP_ADMIN_EMAIL ? 'admin' : resolvedRole,
+              staffId:
+                typeof raw.staffId === 'string' && raw.staffId
+                  ? raw.staffId
+                  : undefined,
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            });
+          }
+          setAuthReady(true);
+        },
+        (err) => {
+          triggerFatalFirestoreError(err, OperationType.GET, userDocPath);
+        },
+      );
+    });
 
     return () => {
-      unmounted = true;
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-      }
-      if (wsRef.current) {
-        wsRef.current.close();
+      unsubAuth();
+      if (unsubProfile) unsubProfile();
+    };
+  }, [triggerFatalFirestoreError]);
+
+  // 2. Real-Time Firestore Listeners Scoped Strictly by RBAC Role
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile) return;
+
+    const uid = firebaseUser.uid;
+    const isPrivileged = profile.role === 'admin' || profile.role === 'manager';
+
+    let readyFlags = {
+      staff: false,
+      pages: false,
+      entries: false,
+    };
+    const markReady = (key: keyof typeof readyFlags) => {
+      readyFlags[key] = true;
+      setLastSyncAt(new Date().toISOString());
+      if (readyFlags.staff && readyFlags.pages && readyFlags.entries) {
+        setLoading(false);
       }
     };
-  }, [applyServerEvent, fetchInitialState]);
 
-  const requestJson = async <T,>(url: string, options: RequestInit): Promise<T> => {
-    const res = await fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options.headers ?? {}),
+    const staffQuery = isPrivileged
+      ? query(collection(db, 'staffMembers'), limit(100))
+      : query(
+          collection(db, 'staffMembers'),
+          where('assignedUid', '==', uid),
+          limit(50),
+        );
+
+    const pagesQuery = isPrivileged
+      ? query(collection(db, 'salesPages'), limit(150))
+      : query(
+          collection(db, 'salesPages'),
+          where('assignedUid', '==', uid),
+          limit(100),
+        );
+
+    const entriesQuery = isPrivileged
+      ? query(collection(db, 'dailyMetrics'), limit(250))
+      : query(
+          collection(db, 'dailyMetrics'),
+          where('createdByUid', '==', uid),
+          limit(200),
+        );
+
+    const unsubStaff = onSnapshot(
+      staffQuery,
+      (snap) => {
+        const list: StaffMember[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              id: String(raw.id ?? d.id),
+              name: String(raw.name ?? ''),
+              role: String(raw.role ?? ''),
+              phone: String(raw.phone ?? ''),
+              status: (raw.status === 'off' ? 'off' : 'active') as
+                | 'active'
+                | 'off',
+              assignedUid:
+                typeof raw.assignedUid === 'string' ? raw.assignedUid : '',
+              createdByUid:
+                typeof raw.createdByUid === 'string' ? raw.createdByUid : '',
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setData((prev) => ({ ...prev, staff: list }));
+        markReady('staff');
       },
-    });
-    const body = await res.json();
-    if (!res.ok) {
-      throw new Error(body.error || 'ប្រតិបត្តិការមិនជោគជ័យ។');
+      (err) => {
+        triggerFatalFirestoreError(err, OperationType.LIST, 'staffMembers');
+      },
+    );
+
+    const unsubPages = onSnapshot(
+      pagesQuery,
+      (snap) => {
+        const list: SalesPage[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            const platform: PagePlatform =
+              raw.platform === 'TikTok' ||
+              raw.platform === 'Instagram' ||
+              raw.platform === 'Telegram'
+                ? raw.platform
+                : 'Facebook';
+            return {
+              id: String(raw.id ?? d.id),
+              name: String(raw.name ?? ''),
+              platform,
+              staffId: String(raw.staffId ?? ''),
+              assignedUid:
+                typeof raw.assignedUid === 'string' ? raw.assignedUid : '',
+              category: String(raw.category ?? ''),
+              isActive: raw.isActive !== false,
+              createdByUid:
+                typeof raw.createdByUid === 'string' ? raw.createdByUid : '',
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setData((prev) => ({ ...prev, pages: list }));
+        markReady('pages');
+      },
+      (err) => {
+        triggerFatalFirestoreError(err, OperationType.LIST, 'salesPages');
+      },
+    );
+
+    const unsubEntries = onSnapshot(
+      entriesQuery,
+      (snap) => {
+        const list: DailyPageMetric[] = snap.docs
+          .map((d) => {
+            const raw = d.data();
+            return {
+              id: String(raw.id ?? d.id),
+              batchId: typeof raw.batchId === 'string' ? raw.batchId : undefined,
+              date: String(raw.date ?? ''),
+              staffId: String(raw.staffId ?? ''),
+              pageId: String(raw.pageId ?? ''),
+              createdByUid:
+                typeof raw.createdByUid === 'string' ? raw.createdByUid : '',
+              botAbandonedCount: sanitizeInt(raw.botAbandonedCount),
+              customerRepliedCount: sanitizeInt(raw.customerRepliedCount),
+              customerNoReplyCount: sanitizeInt(raw.customerNoReplyCount),
+              staffSlowReplyCount: sanitizeInt(raw.staffSlowReplyCount),
+              commentImagePostedCount: sanitizeInt(raw.commentImagePostedCount),
+              commentImageNotPostedCount: sanitizeInt(
+                raw.commentImageNotPostedCount,
+              ),
+              note: String(raw.note ?? ''),
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            };
+          })
+          .sort((a, b) => {
+            if (a.date !== b.date) return b.date.localeCompare(a.date);
+            return b.updatedAt.localeCompare(a.updatedAt);
+          });
+        setData((prev) => ({ ...prev, entries: list }));
+        markReady('entries');
+      },
+      (err) => {
+        triggerFatalFirestoreError(err, OperationType.LIST, 'dailyMetrics');
+      },
+    );
+
+    let unsubUsers: (() => void) | null = null;
+    let unsubSettings: (() => void) | null = null;
+
+    if (isPrivileged) {
+      unsubUsers = onSnapshot(
+        query(collection(db, 'users'), limit(100)),
+        (snap) => {
+          const usersList: UserProfile[] = snap.docs.map((d) => {
+            const raw = d.data();
+            const r: AppUserRole =
+              raw.role === 'admin' ||
+              raw.role === 'manager' ||
+              raw.role === 'staff'
+                ? raw.role
+                : 'staff';
+            return {
+              uid: String(raw.uid ?? d.id),
+              email: String(raw.email ?? ''),
+              displayName: String(raw.displayName ?? 'User'),
+              role: r,
+              staffId:
+                typeof raw.staffId === 'string' && raw.staffId
+                  ? raw.staffId
+                  : undefined,
+              createdAt: timestampToIso(raw.createdAt),
+              updatedAt: timestampToIso(raw.updatedAt),
+            };
+          });
+          setTeamUsers(usersList);
+        },
+        (err) => {
+          triggerFatalFirestoreError(err, OperationType.LIST, 'users');
+        },
+      );
+
+      unsubSettings = onSnapshot(
+        doc(db, 'appSettings', 'telegram_auto'),
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const raw = docSnap.data();
+            setData((prev) => ({
+              ...prev,
+              telegramAutoConfig: {
+                enabled: Boolean(raw.enabled),
+                sendTime:
+                  typeof raw.sendTime === 'string' ? raw.sendTime : '20:00',
+                mode:
+                  raw.mode === 'combined' || raw.mode === 'per_staff'
+                    ? raw.mode
+                    : 'per_staff',
+                scale: raw.scale === 2 || raw.scale === 3 ? raw.scale : 3,
+                sendOnSubmit: Boolean(raw.sendOnSubmit),
+                skipIfEmpty: raw.skipIfEmpty !== false,
+                lastSentDate:
+                  typeof raw.lastSentDate === 'string'
+                    ? raw.lastSentDate
+                    : undefined,
+                lastSentAt:
+                  typeof raw.lastSentAt === 'string'
+                    ? raw.lastSentAt
+                    : undefined,
+                lastSentSummary:
+                  typeof raw.lastSentSummary === 'string'
+                    ? raw.lastSentSummary
+                    : undefined,
+              },
+            }));
+          }
+        },
+        (err) => {
+          triggerFatalFirestoreError(
+            err,
+            OperationType.GET,
+            'appSettings/telegram_auto',
+          );
+        },
+      );
     }
-    return body as T;
+
+    return () => {
+      unsubStaff();
+      unsubPages();
+      unsubEntries();
+      if (unsubUsers) unsubUsers();
+      if (unsubSettings) unsubSettings();
+    };
+  }, [authReady, firebaseUser, profile, triggerFatalFirestoreError]);
+
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'មិនអាចចូលប្រើដោយ Google បានទេ។',
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+  };
+
+  const requireUid = () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) throw new Error('សូមចូលប្រើជាមុនសិន។');
+    return uid;
   };
 
   const createEntry = async (input: EntryInput): Promise<DailyPageMetric> => {
-    const created = await requestJson<DailyPageMetric>('/api/entries', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    applyServerEvent({ type: 'entry:created', payload: created });
-    return created;
+    const uid = requireUid();
+    const id = makeShortId('ent');
+    const batchId = makeShortId('bat');
+    const docPath = `dailyMetrics/${id}`;
+    try {
+      await setDoc(doc(db, 'dailyMetrics', id), {
+        id,
+        batchId,
+        date: input.date.slice(0, 10),
+        staffId: input.staffId,
+        pageId: input.pageId,
+        createdByUid: uid,
+        botAbandonedCount: sanitizeInt(input.botAbandonedCount),
+        customerRepliedCount: sanitizeInt(input.customerRepliedCount),
+        customerNoReplyCount: sanitizeInt(input.customerNoReplyCount),
+        staffSlowReplyCount: sanitizeInt(input.staffSlowReplyCount),
+        commentImagePostedCount: sanitizeInt(input.commentImagePostedCount),
+        commentImageNotPostedCount: sanitizeInt(
+          input.commentImageNotPostedCount,
+        ),
+        note: input.note.trim().slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...input,
+        id,
+        batchId,
+        createdByUid: uid,
+        updatedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, docPath);
+    }
   };
 
   const createEntriesBatch = async (
     input: BatchEntryInput,
   ): Promise<DailyPageMetric[]> => {
-    const created = await requestJson<DailyPageMetric[]>('/api/entries/batch', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    applyServerEvent({ type: 'entries:batch_created', payload: created });
-    return created;
+    const uid = requireUid();
+    const sharedBatchId = makeShortId('bat');
+    const batch = writeBatch(db);
+    const createdList: DailyPageMetric[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const item of input.items) {
+      const id = makeShortId('ent');
+      const ref = doc(db, 'dailyMetrics', id);
+      batch.set(ref, {
+        id,
+        batchId: sharedBatchId,
+        date: input.date.slice(0, 10),
+        staffId: input.staffId,
+        pageId: item.pageId,
+        createdByUid: uid,
+        botAbandonedCount: sanitizeInt(item.botAbandonedCount),
+        customerRepliedCount: sanitizeInt(item.customerRepliedCount),
+        customerNoReplyCount: sanitizeInt(item.customerNoReplyCount),
+        staffSlowReplyCount: sanitizeInt(item.staffSlowReplyCount),
+        commentImagePostedCount: sanitizeInt(item.commentImagePostedCount),
+        commentImageNotPostedCount: sanitizeInt(
+          item.commentImageNotPostedCount,
+        ),
+        note: item.note.trim().slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      createdList.push({
+        id,
+        batchId: sharedBatchId,
+        date: input.date.slice(0, 10),
+        staffId: input.staffId,
+        pageId: item.pageId,
+        createdByUid: uid,
+        botAbandonedCount: sanitizeInt(item.botAbandonedCount),
+        customerRepliedCount: sanitizeInt(item.customerRepliedCount),
+        customerNoReplyCount: sanitizeInt(item.customerNoReplyCount),
+        staffSlowReplyCount: sanitizeInt(item.staffSlowReplyCount),
+        commentImagePostedCount: sanitizeInt(item.commentImagePostedCount),
+        commentImageNotPostedCount: sanitizeInt(
+          item.commentImageNotPostedCount,
+        ),
+        note: item.note.trim().slice(0, 500),
+        updatedAt: nowIso,
+      });
+    }
+
+    try {
+      await batch.commit();
+      return createdList;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'dailyMetrics');
+    }
   };
 
   const updateEntry = async (
     id: string,
     patch: Partial<EntryInput>,
   ): Promise<DailyPageMetric> => {
-    const previous = data.entries.find((e) => e.id === id);
-    if (previous) {
-      const optimistic: DailyPageMetric = {
-        ...previous,
+    const existing = data.entries.find((e) => e.id === id);
+    const isPrivileged =
+      profile?.role === 'admin' || profile?.role === 'manager';
+    const docPath = `dailyMetrics/${id}`;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (patch.date !== undefined) updatePayload.date = patch.date.slice(0, 10);
+    if (isPrivileged && patch.staffId !== undefined) {
+      updatePayload.staffId = patch.staffId;
+    }
+    if (isPrivileged && patch.pageId !== undefined) {
+      updatePayload.pageId = patch.pageId;
+    }
+    if (patch.botAbandonedCount !== undefined) {
+      updatePayload.botAbandonedCount = sanitizeInt(patch.botAbandonedCount);
+    }
+    if (patch.customerRepliedCount !== undefined) {
+      updatePayload.customerRepliedCount = sanitizeInt(
+        patch.customerRepliedCount,
+      );
+    }
+    if (patch.customerNoReplyCount !== undefined) {
+      updatePayload.customerNoReplyCount = sanitizeInt(
+        patch.customerNoReplyCount,
+      );
+    }
+    if (patch.staffSlowReplyCount !== undefined) {
+      updatePayload.staffSlowReplyCount = sanitizeInt(
+        patch.staffSlowReplyCount,
+      );
+    }
+    if (patch.commentImagePostedCount !== undefined) {
+      updatePayload.commentImagePostedCount = sanitizeInt(
+        patch.commentImagePostedCount,
+      );
+    }
+    if (patch.commentImageNotPostedCount !== undefined) {
+      updatePayload.commentImageNotPostedCount = sanitizeInt(
+        patch.commentImageNotPostedCount,
+      );
+    }
+    if (patch.note !== undefined) {
+      updatePayload.note = patch.note.trim().slice(0, 500);
+    }
+
+    try {
+      await updateDoc(doc(db, 'dailyMetrics', id), updatePayload);
+      return {
+        ...(existing ?? {
+          id,
+          date: formatTodayDate(),
+          staffId: '',
+          pageId: '',
+          botAbandonedCount: 0,
+          customerRepliedCount: 0,
+          customerNoReplyCount: 0,
+          staffSlowReplyCount: 0,
+          commentImagePostedCount: 0,
+          commentImageNotPostedCount: 0,
+          note: '',
+        }),
         ...patch,
+        id,
         updatedAt: new Date().toISOString(),
       };
-      setData((prev) => ({
-        ...prev,
-        entries: prev.entries.map((e) => (e.id === id ? optimistic : e)),
-      }));
-    }
-    try {
-      const updated = await requestJson<DailyPageMetric>(`/api/entries/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      applyServerEvent({ type: 'entry:updated', payload: updated });
-      return updated;
     } catch (err) {
-      if (previous) {
-        setData((prev) => ({
-          ...prev,
-          entries: prev.entries.map((e) => (e.id === id ? previous : e)),
-        }));
-      }
-      throw err;
+      handleFirestoreError(err, OperationType.UPDATE, docPath);
     }
   };
 
   const deleteEntry = async (id: string): Promise<void> => {
-    await requestJson(`/api/entries/${id}`, { method: 'DELETE' });
-    applyServerEvent({ type: 'entry:deleted', payload: { id } });
+    const docPath = `dailyMetrics/${id}`;
+    try {
+      await deleteDoc(doc(db, 'dailyMetrics', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, docPath);
+    }
   };
 
   const createStaff = async (input: StaffInput): Promise<StaffMember> => {
-    const created = await requestJson<StaffMember>('/api/staff', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    applyServerEvent({ type: 'staff:created', payload: created });
-    return created;
+    const uid = requireUid();
+    const id = makeShortId('stf');
+    const docPath = `staffMembers/${id}`;
+    const payload = {
+      id,
+      name: input.name.trim().slice(0, 100),
+      role: input.role.trim().slice(0, 120) || 'បុគ្គលិកលក់',
+      phone: input.phone.trim().slice(0, 40),
+      status: input.status === 'off' ? ('off' as const) : ('active' as const),
+      assignedUid: input.assignedUid?.trim() ?? '',
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'staffMembers', id), payload);
+      return {
+        id,
+        name: payload.name,
+        role: payload.role,
+        phone: payload.phone,
+        status: payload.status,
+        assignedUid: payload.assignedUid,
+        createdByUid: uid,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, docPath);
+    }
   };
 
   const updateStaff = async (
     id: string,
     patch: Partial<StaffInput>,
   ): Promise<StaffMember> => {
-    const updated = await requestJson<StaffMember>(`/api/staff/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    applyServerEvent({ type: 'staff:updated', payload: updated });
-    return updated;
+    const existing = data.staff.find((s) => s.id === id);
+    const docPath = `staffMembers/${id}`;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.name !== undefined) {
+      updatePayload.name = patch.name.trim().slice(0, 100);
+    }
+    if (patch.role !== undefined) {
+      updatePayload.role = patch.role.trim().slice(0, 120);
+    }
+    if (patch.phone !== undefined) {
+      updatePayload.phone = patch.phone.trim().slice(0, 40);
+    }
+    if (patch.status !== undefined) {
+      updatePayload.status = patch.status === 'off' ? 'off' : 'active';
+    }
+    if (patch.assignedUid !== undefined) {
+      updatePayload.assignedUid = patch.assignedUid.trim();
+    }
+
+    try {
+      await updateDoc(doc(db, 'staffMembers', id), updatePayload);
+      return {
+        ...(existing ?? {
+          id,
+          name: '',
+          role: '',
+          phone: '',
+          status: 'active',
+          createdAt: new Date().toISOString(),
+        }),
+        ...patch,
+        id,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, docPath);
+    }
   };
 
   const deleteStaff = async (id: string): Promise<void> => {
-    await requestJson(`/api/staff/${id}`, { method: 'DELETE' });
-    applyServerEvent({ type: 'staff:deleted', payload: { id } });
+    try {
+      await deleteDoc(doc(db, 'staffMembers', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `staffMembers/${id}`);
+    }
   };
 
   const createPage = async (input: PageInput): Promise<SalesPage> => {
-    const created = await requestJson<SalesPage>('/api/pages', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    applyServerEvent({ type: 'page:created', payload: created });
-    return created;
+    const uid = requireUid();
+    const id = makeShortId('pg');
+    const docPath = `salesPages/${id}`;
+    const staffOwnerUid =
+      input.assignedUid ??
+      data.staff.find((s) => s.id === input.staffId)?.assignedUid ??
+      '';
+    const payload = {
+      id,
+      name: input.name.trim().slice(0, 120),
+      platform: input.platform,
+      staffId: input.staffId,
+      assignedUid: staffOwnerUid,
+      category: input.category.trim().slice(0, 120),
+      isActive: input.isActive !== false,
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'salesPages', id), payload);
+      return {
+        id,
+        name: payload.name,
+        platform: payload.platform,
+        staffId: payload.staffId,
+        assignedUid: payload.assignedUid,
+        category: payload.category,
+        isActive: payload.isActive,
+        createdByUid: uid,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, docPath);
+    }
   };
 
   const updatePage = async (
     id: string,
     patch: Partial<PageInput>,
   ): Promise<SalesPage> => {
-    const updated = await requestJson<SalesPage>(`/api/pages/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    applyServerEvent({ type: 'page:updated', payload: updated });
-    return updated;
+    const existing = data.pages.find((p) => p.id === id);
+    const docPath = `salesPages/${id}`;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.name !== undefined) {
+      updatePayload.name = patch.name.trim().slice(0, 120);
+    }
+    if (patch.platform !== undefined) {
+      updatePayload.platform = patch.platform;
+    }
+    if (patch.staffId !== undefined) {
+      updatePayload.staffId = patch.staffId;
+      updatePayload.assignedUid =
+        data.staff.find((s) => s.id === patch.staffId)?.assignedUid ?? '';
+    }
+    if (patch.assignedUid !== undefined) {
+      updatePayload.assignedUid = patch.assignedUid.trim();
+    }
+    if (patch.category !== undefined) {
+      updatePayload.category = patch.category.trim().slice(0, 120);
+    }
+    if (patch.isActive !== undefined) {
+      updatePayload.isActive = Boolean(patch.isActive);
+    }
+
+    try {
+      await updateDoc(doc(db, 'salesPages', id), updatePayload);
+      return {
+        ...(existing ?? {
+          id,
+          name: '',
+          platform: 'Facebook',
+          staffId: '',
+          category: '',
+          isActive: true,
+          createdAt: new Date().toISOString(),
+        }),
+        ...patch,
+        id,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, docPath);
+    }
   };
 
   const deletePage = async (id: string): Promise<void> => {
-    await requestJson(`/api/pages/${id}`, { method: 'DELETE' });
-    applyServerEvent({ type: 'page:deleted', payload: { id } });
+    try {
+      await deleteDoc(doc(db, 'salesPages', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `salesPages/${id}`);
+    }
+  };
+
+  // Admin-only RBAC user role + staff linkage update
+  const updateUserRoleAndStaff = async (
+    targetUid: string,
+    role: AppUserRole,
+    staffId?: string,
+  ): Promise<void> => {
+    requireUid();
+    const targetUser = teamUsers.find((u) => u.uid === targetUid);
+    const batch = writeBatch(db);
+    const cleanStaffId = staffId?.trim() ?? '';
+
+    batch.update(doc(db, 'users', targetUid), {
+      role,
+      staffId: cleanStaffId,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (targetUser?.staffId && targetUser.staffId !== cleanStaffId) {
+      batch.update(doc(db, 'staffMembers', targetUser.staffId), {
+        assignedUid: '',
+        updatedAt: serverTimestamp(),
+      });
+      for (const pg of data.pages.filter(
+        (p) => p.staffId === targetUser.staffId,
+      )) {
+        batch.update(doc(db, 'salesPages', pg.id), {
+          assignedUid: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    if (cleanStaffId) {
+      batch.update(doc(db, 'staffMembers', cleanStaffId), {
+        assignedUid: targetUid,
+        updatedAt: serverTimestamp(),
+      });
+      for (const pg of data.pages.filter((p) => p.staffId === cleanStaffId)) {
+        batch.update(doc(db, 'salesPages', pg.id), {
+          assignedUid: targetUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+    }
+  };
+
+  // Explicit 1-click initial demo seeding for Admin (<= 10 docs, sequential batches for FK checks)
+  const seedInitialDemoData = async (): Promise<void> => {
+    const uid = requireUid();
+    if (profile?.role !== 'admin') {
+      throw new Error('មានតែ Admin ប៉ុណ្ណោះដែលអាចបញ្ចូលទិន្នន័យគំរូបាន។');
+    }
+
+    const today = formatTodayDate();
+    const staffBatch = writeBatch(db);
+    const sampleStaff = [
+      {
+        id: 'stf_sokha',
+        name: 'សុខា រស្មី',
+        role: 'អ្នកគ្រប់គ្រង Page ជាន់ខ្ពស់',
+        phone: '012 889 341',
+        status: 'active' as const,
+      },
+      {
+        id: 'stf_dara',
+        name: 'ចាន់ ដារ៉ា',
+        role: 'បុគ្គលិកឆ្លើយឆាត',
+        phone: '096 441 290',
+        status: 'active' as const,
+      },
+      {
+        id: 'stf_vanna',
+        name: 'កញ្ញា វណ្ណា',
+        role: 'បុគ្គលិកប្រឹក្សាអតិថិជន',
+        phone: '077 512 908',
+        status: 'active' as const,
+      },
+    ];
+
+    for (const s of sampleStaff) {
+      staffBatch.set(doc(db, 'staffMembers', s.id), {
+        ...s,
+        assignedUid: '',
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await staffBatch.commit();
+
+    const pagesBatch = writeBatch(db);
+    const samplePages = [
+      {
+        id: 'pg_skincare',
+        name: 'Aura Beauty Cambodia',
+        platform: 'Facebook' as const,
+        staffId: 'stf_sokha',
+        category: 'គ្រឿងសម្អាង និងថែរក្សាស្បែក',
+      },
+      {
+        id: 'pg_skincare_tt',
+        name: 'Aura Beauty Official Shop',
+        platform: 'TikTok' as const,
+        staffId: 'stf_sokha',
+        category: 'គ្រឿងសម្អាង និងថែរក្សាស្បែក',
+      },
+      {
+        id: 'pg_gadget',
+        name: 'Khmart Tech & Gadget',
+        platform: 'Facebook' as const,
+        staffId: 'stf_dara',
+        category: 'គ្រឿងអេឡិចត្រូនិច',
+      },
+      {
+        id: 'pg_fashion',
+        name: 'Mekong Style Boutique',
+        platform: 'Facebook' as const,
+        staffId: 'stf_vanna',
+        category: 'សម្លៀកបំពាក់ និងកាបូប',
+      },
+    ];
+
+    for (const p of samplePages) {
+      pagesBatch.set(doc(db, 'salesPages', p.id), {
+        ...p,
+        assignedUid: '',
+        isActive: true,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await pagesBatch.commit();
+
+    const metricsBatch = writeBatch(db);
+    const sampleMetrics = [
+      {
+        id: `ent_${today}_pg_skincare`,
+        batchId: `bat_${today}_stf_sokha`,
+        staffId: 'stf_sokha',
+        pageId: 'pg_skincare',
+        botAbandonedCount: 14,
+        customerRepliedCount: 46,
+        customerNoReplyCount: 9,
+        staffSlowReplyCount: 2,
+        commentImagePostedCount: 12,
+        commentImageNotPostedCount: 1,
+        note: 'មានអតិថិជនសួរឈុតសេរ៉ូមច្រើននៅពេលល្ងាច',
+      },
+      {
+        id: `ent_${today}_pg_skincare_tt`,
+        batchId: `bat_${today}_stf_sokha`,
+        staffId: 'stf_sokha',
+        pageId: 'pg_skincare_tt',
+        botAbandonedCount: 9,
+        customerRepliedCount: 31,
+        customerNoReplyCount: 7,
+        staffSlowReplyCount: 1,
+        commentImagePostedCount: 8,
+        commentImageNotPostedCount: 2,
+        note: 'Live ពេលថ្ងៃត្រង់ទទួលបានឆាតច្រើន',
+      },
+      {
+        id: `ent_${today}_pg_gadget`,
+        batchId: `bat_${today}_stf_dara`,
+        staffId: 'stf_dara',
+        pageId: 'pg_gadget',
+        botAbandonedCount: 18,
+        customerRepliedCount: 38,
+        customerNoReplyCount: 13,
+        staffSlowReplyCount: 5,
+        commentImagePostedCount: 7,
+        commentImageNotPostedCount: 4,
+        note: 'ត្រូវបន្ថែមល្បឿនតបឆាតម៉ោង 12:00-14:00',
+      },
+    ];
+
+    for (const m of sampleMetrics) {
+      metricsBatch.set(doc(db, 'dailyMetrics', m.id), {
+        ...m,
+        date: today,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await metricsBatch.commit();
   };
 
   const updateTelegramAutoConfig = async (
     patch: Partial<TelegramAutoScheduleConfig>,
   ): Promise<TelegramAutoScheduleConfig> => {
-    const res = await requestJson<{ ok: boolean; config: TelegramAutoScheduleConfig }>(
-      '/api/telegram/auto-config',
-      {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      },
-    );
-    applyServerEvent({ type: 'telegram:config_updated', payload: res.config });
-    return res.config;
+    const uid = requireUid();
+    const current = data.telegramAutoConfig ?? DEFAULT_TELEGRAM_CONFIG;
+    const next: TelegramAutoScheduleConfig = {
+      enabled:
+        typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+      sendTime:
+        typeof patch.sendTime === 'string' &&
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(patch.sendTime)
+          ? patch.sendTime
+          : current.sendTime,
+      mode:
+        patch.mode === 'combined' || patch.mode === 'per_staff'
+          ? patch.mode
+          : current.mode,
+      scale: patch.scale === 2 || patch.scale === 3 ? patch.scale : current.scale,
+      sendOnSubmit:
+        typeof patch.sendOnSubmit === 'boolean'
+          ? patch.sendOnSubmit
+          : current.sendOnSubmit,
+      skipIfEmpty:
+        typeof patch.skipIfEmpty === 'boolean'
+          ? patch.skipIfEmpty
+          : current.skipIfEmpty,
+      lastSentDate: patch.lastSentDate ?? current.lastSentDate,
+      lastSentAt: patch.lastSentAt ?? current.lastSentAt,
+      lastSentSummary: patch.lastSentSummary ?? current.lastSentSummary,
+    };
+
+    try {
+      const writePayload: Record<string, unknown> = {
+        enabled: next.enabled,
+        sendTime: next.sendTime,
+        mode: next.mode,
+        scale: next.scale,
+        sendOnSubmit: next.sendOnSubmit,
+        skipIfEmpty: next.skipIfEmpty,
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (next.lastSentDate !== undefined) {
+        writePayload.lastSentDate = next.lastSentDate.slice(0, 20);
+      }
+      if (next.lastSentAt !== undefined) {
+        writePayload.lastSentAt = next.lastSentAt.slice(0, 40);
+      }
+      if (next.lastSentSummary !== undefined) {
+        writePayload.lastSentSummary = next.lastSentSummary.slice(0, 300);
+      }
+
+      await setDoc(doc(db, 'appSettings', 'telegram_auto'), writePayload);
+      return next;
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        'appSettings/telegram_auto',
+      );
+    }
   };
 
   const triggerTelegramAutoSend = async (options?: {
@@ -384,7 +1132,14 @@ export function useRealtimeStore() {
     const res = await fetch('/api/telegram/auto-send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(options ?? {}),
+      body: JSON.stringify({
+        ...(options ?? {}),
+        storeSnapshot: {
+          staff: data.staff,
+          pages: data.pages,
+          entries: data.entries,
+        },
+      }),
     });
     const body = (await res.json()) as {
       ok: boolean;
@@ -392,25 +1147,51 @@ export function useRealtimeStore() {
       date: string;
       summary: string;
       error?: string;
-      config: TelegramAutoScheduleConfig;
+      config?: TelegramAutoScheduleConfig;
     };
-    if (body.config) {
-      applyServerEvent({ type: 'telegram:config_updated', payload: body.config });
-    }
     if (!res.ok) {
-      throw new Error(body.error || body.summary || 'ការផ្ញើស្វ័យប្រវត្តិបរាជ័យ។');
+      throw new Error(
+        body.error || body.summary || 'ការផ្ញើស្វ័យប្រវត្តិបរាជ័យ។',
+      );
     }
-    return body;
+    const nextConfig: TelegramAutoScheduleConfig = {
+      ...(data.telegramAutoConfig ?? DEFAULT_TELEGRAM_CONFIG),
+      ...(body.config ?? {}),
+      lastSentAt: new Date().toISOString(),
+      lastSentSummary: body.summary,
+    };
+    if (profile?.role === 'admin') {
+      await updateTelegramAutoConfig({
+        lastSentAt: nextConfig.lastSentAt,
+        lastSentSummary: nextConfig.lastSentSummary,
+      }).catch(() => undefined);
+    }
+    return {
+      ok: body.ok,
+      sentCount: body.sentCount,
+      date: body.date,
+      summary: body.summary,
+      config: nextConfig,
+    };
   };
 
   return {
+    authReady,
+    firebaseUser,
+    profile,
+    authBusy,
+    authError,
+    signIn: handleSignIn,
+    signOut: handleSignOut,
     data,
+    teamUsers,
     loading,
     error,
-    wsConnected,
-    activeClients,
+    wsConnected: Boolean(authReady && firebaseUser && profile),
     lastSyncAt,
-    refresh: fetchInitialState,
+    refresh: async () => {
+      setError(null);
+    },
     createEntry,
     createEntriesBatch,
     updateEntry,
@@ -421,6 +1202,8 @@ export function useRealtimeStore() {
     createPage,
     updatePage,
     deletePage,
+    updateUserRoleAndStaff,
+    seedInitialDemoData,
     updateTelegramAutoConfig,
     triggerTelegramAutoSend,
   };

@@ -1,12 +1,27 @@
 export type PagePlatform = 'Facebook' | 'TikTok' | 'Instagram' | 'Telegram';
 
+export type AppUserRole = 'admin' | 'manager' | 'staff';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: AppUserRole;
+  staffId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StaffMember {
   id: string;
   name: string;
   role: string;
   phone: string;
   status: 'active' | 'off';
+  assignedUid?: string;
+  createdByUid?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SalesPage {
@@ -14,9 +29,12 @@ export interface SalesPage {
   name: string;
   platform: PagePlatform;
   staffId: string;
+  assignedUid?: string;
   category: string;
   isActive: boolean;
+  createdByUid?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface DailyPageMetric {
@@ -25,6 +43,7 @@ export interface DailyPageMetric {
   date: string; // YYYY-MM-DD
   staffId: string;
   pageId: string;
+  createdByUid?: string;
   botAbandonedCount: number; // អតិថិជនចុចឆាតបតចោលចំនួន
   customerRepliedCount: number; // អតិថិជនតបឆាតចំនួន
   customerNoReplyCount: number; // អតិថិជនមិនតបឆាតចំនួន
@@ -32,6 +51,7 @@ export interface DailyPageMetric {
   commentImagePostedCount: number; // បុគ្គលិកបានផុស Comment រូបភាពក្នុង Page ចំនួន
   commentImageNotPostedCount: number; // មិនបានផុស Comment រូបភាពក្នុង Page ចំនួន
   note: string;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -47,6 +67,7 @@ export interface TelegramAutoScheduleConfig {
   lastSentDate?: string;
   lastSentAt?: string;
   lastSentSummary?: string;
+  updatedByUid?: string;
 }
 
 export interface StoreData {

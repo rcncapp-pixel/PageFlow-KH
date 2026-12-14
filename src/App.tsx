@@ -2,9 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   ClipboardList,
+  Database,
   FileSpreadsheet,
+  LogIn,
+  LogOut,
   Menu,
   Plus,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -18,9 +22,15 @@ import { PageTrackingTable } from './components/PageTrackingTable.tsx';
 import { SalesCharts } from './components/SalesCharts.tsx';
 import { DailySummaryReport } from './components/DailySummaryReport.tsx';
 import { StaffAndPagesManager } from './components/StaffAndPagesManager.tsx';
-import type { DailyPageMetric } from './types.ts';
+import type { AppUserRole, DailyPageMetric } from './types.ts';
 
 type ActiveTab = 'overview' | 'tracking' | 'report' | 'manage';
+
+const ROLE_SHORT_LABELS: Record<AppUserRole, string> = {
+  admin: 'ប្រធាន (Admin)',
+  manager: 'អ្នកត្រួតពិនិត្យ (Manager)',
+  staff: 'បុគ្គលិក (Staff)',
+};
 
 function getTodayDateString(): string {
   const now = new Date();
@@ -32,11 +42,18 @@ function getTodayDateString(): string {
 
 export default function App() {
   const {
+    authReady,
+    firebaseUser,
+    profile,
+    authBusy,
+    authError,
+    signIn,
+    signOut,
     data,
+    teamUsers,
     loading,
     error,
     wsConnected,
-    activeClients,
     refresh,
     createEntry,
     createEntriesBatch,
@@ -48,6 +65,8 @@ export default function App() {
     createPage,
     updatePage,
     deletePage,
+    updateUserRoleAndStaff,
+    seedInitialDemoData,
     updateTelegramAutoConfig,
     triggerTelegramAutoSend,
   } = useRealtimeStore();
@@ -58,6 +77,12 @@ export default function App() {
   const [showFormCardModal, setShowFormCardModal] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DailyPageMetric | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
+
+  const userRole: AppUserRole = profile?.role ?? 'staff';
+  const isAdmin = userRole === 'admin';
+  const isPrivileged = userRole === 'admin' || userRole === 'manager';
 
   const kpiSummary = useMemo(() => {
     const scopeEntries =
@@ -122,6 +147,20 @@ export default function App() {
     setShowFormCardModal(true);
   };
 
+  const handleSeedDemo = async () => {
+    setSeedingDemo(true);
+    setSeedError(null);
+    try {
+      await seedInitialDemoData();
+    } catch (err) {
+      setSeedError(
+        err instanceof Error ? err.message : 'មិនអាចបញ្ចូលទិន្នន័យគំរូបានទេ។',
+      );
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   useEffect(() => {
     if (!showFormCardModal) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -134,6 +173,80 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showFormCardModal]);
 
+  useEffect(() => {
+    if (!isPrivileged && activeTab === 'manage') {
+      setActiveTab('overview');
+    }
+  }, [isPrivileged, activeTab]);
+
+  // 1. Auth Loading Gate
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <div className="text-sm font-medium text-slate-600">
+          កំពុងត្រួតពិនិត្យសិទ្ធិចូលប្រើប្រាស់...
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Clean Sign-In Screen (Google Auth via Firebase)
+  if (!firebaseUser || !profile) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">PageFlow KH</h1>
+              <p className="text-xs text-slate-500">
+                ប្រព័ន្ធតាមដាន Page លក់ប្រចាំថ្ងៃ (Real-Time)
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-2.5 rounded-xl border border-slate-100 bg-slate-50 p-4 text-xs text-slate-600">
+            <div className="font-semibold text-slate-800">
+              ការបែងចែកតួនាទីត្រឹមត្រូវ (Role-Based Access)
+            </div>
+            <p>
+              • <strong className="text-slate-800">Admin</strong>៖ គ្រប់គ្រងបុគ្គលិក Page, កំណត់តួនាទី និងផ្ញើ Telegram ស្វ័យប្រវត្តិ
+            </p>
+            <p>
+              • <strong className="text-slate-800">Manager</strong>៖ ត្រួតពិនិត្យរបាយការណ៍ Page ទាំងអស់ និងកែសម្រួលទិន្នន័យ
+            </p>
+            <p>
+              • <strong className="text-slate-800">Staff</strong>៖ បញ្ចូល និងតាមដានតែ Page លក់ដែលបានកំណត់ជូនខ្លួន
+            </p>
+          </div>
+
+          {authError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
+            >
+              {authError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void signIn()}
+            disabled={authBusy}
+            className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <LogIn className="h-4 w-4" />
+            <span>
+              {authBusy ? 'កំពុងភ្ជាប់គណនី...' : 'ចូលប្រើប្រាស់ដោយគណនី Google'}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const navItems: Array<{
     id: ActiveTab;
     label: string;
@@ -142,7 +255,15 @@ export default function App() {
     { id: 'overview', label: 'ទិដ្ឋភាពទូទៅ & ក្រាហ្វ', icon: BarChart3 },
     { id: 'tracking', label: 'តាមដាន Page បុគ្គលិក', icon: ClipboardList },
     { id: 'report', label: 'របាយការណ៍ប្រចាំថ្ងៃ', icon: FileSpreadsheet },
-    { id: 'manage', label: 'បុគ្គលិក & Page លក់', icon: Users },
+    ...(isPrivileged
+      ? [
+          {
+            id: 'manage' as const,
+            label: 'បុគ្គលិក · Page · តួនាទី',
+            icon: Users,
+          },
+        ]
+      : []),
   ];
 
   const currentTabTitle =
@@ -153,6 +274,11 @@ export default function App() {
     totalComments > 0
       ? Math.round((kpiSummary.commentPosted / totalComments) * 100)
       : 0;
+
+  const isWorkspaceEmpty =
+    data.staff.length === 0 &&
+    data.pages.length === 0 &&
+    data.entries.length === 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
@@ -209,14 +335,38 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
-          <div className="font-medium text-slate-700">
-            {wsConnected ? 'ភ្ជាប់ Real-Time រួចរាល់' : 'កំពុងភ្ជាប់ឡើងវិញ...'}
+        <div className="space-y-2.5 border-t border-slate-200 p-4 text-xs text-slate-500">
+          <div>
+            <div className="truncate font-semibold text-slate-900">
+              {profile.displayName}
+            </div>
+            <div className="truncate text-[11px] text-slate-500">
+              {profile.email}
+            </div>
+            <div className="mt-1 inline-flex rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+              {ROLE_SHORT_LABELS[userRole]}
+            </div>
           </div>
-          <div className="mt-1 tabular-nums">
-            អ្នកប្រើកំពុងបើក៖ {activeClients} · {data.staff.length} បុគ្គលិក ·{' '}
-            {data.pages.length} Page
+
+          <div className="border-t border-slate-100 pt-2">
+            <div className="font-medium text-slate-700">
+              {wsConnected
+                ? 'ភ្ជាប់ Cloud Real-Time រួចរាល់'
+                : 'កំពុងភ្ជាប់ឡើងវិញ...'}
+            </div>
+            <div className="mt-0.5 tabular-nums text-[11px]">
+              {data.staff.length} បុគ្គលិក · {data.pages.length} Page
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>ចាកចេញ</span>
+          </button>
         </div>
       </aside>
 
@@ -247,7 +397,8 @@ export default function App() {
           <button
             type="button"
             onClick={openNewFormModal}
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0"
+            disabled={data.pages.length === 0}
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Plus className="h-4 w-4" />
             <span>បន្ថែម Form Card</span>
@@ -268,6 +419,61 @@ export default function App() {
               >
                 សាកល្បងម្តងទៀត
               </button>
+            </div>
+          )}
+
+          {seedError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            >
+              {seedError}
+            </div>
+          )}
+
+          {!loading && isWorkspaceEmpty && (
+            <div className="rounded-xl border border-indigo-200 bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700">
+                    <Database className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      {isAdmin
+                        ? 'ចាប់ផ្តើមប្រើប្រាស់ប្រព័ន្ធ Real-Time Cloud Database'
+                        : 'មិនទាន់មាន Page លក់ភ្ជាប់មកគណនីរបស់អ្នកនៅឡើយទេ'}
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {isAdmin
+                        ? 'លោកអ្នកអាចបញ្ចូលទិន្នន័យគំរូដំបូង ឬបន្ថែមបុគ្គលិក និង Page លក់ដោយផ្ទាល់នៅផ្ទាំង បុគ្គលិក · Page · តួនាទី។'
+                        : 'សូមទាក់ទង Admin ដើម្បីភ្ជាប់ឈ្មោះបុគ្គលិក និង Page លក់មកកាន់គណនី Google របស់អ្នក។'}
+                    </p>
+                  </div>
+                </div>
+
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('manage')}
+                      className="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      រៀបចំបុគ្គលិក & Page
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSeedDemo()}
+                      disabled={seedingDemo}
+                      className="inline-flex h-9 items-center rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {seedingDemo
+                        ? 'កំពុងបញ្ចូលទិន្នន័យគំរូ...'
+                        : 'បញ្ចូលទិន្នន័យគំរូដំបូង'}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -377,6 +583,7 @@ export default function App() {
                     }}
                     onEditEntry={openEditModal}
                     onDeleteEntry={deleteEntry}
+                    canDelete={isAdmin}
                   />
                 </div>
               )}
@@ -396,6 +603,7 @@ export default function App() {
                     }}
                     onEditEntry={openEditModal}
                     onDeleteEntry={deleteEntry}
+                    canDelete={isAdmin}
                   />
                 </div>
               )}
@@ -408,15 +616,21 @@ export default function App() {
                   selectedDate={selectedDate}
                   onDateChange={setSelectedDate}
                   telegramAutoConfig={data.telegramAutoConfig}
+                  showTelegramScheduler={isPrivileged}
+                  canEditTelegramConfig={isAdmin}
                   onUpdateTelegramAutoConfig={updateTelegramAutoConfig}
                   onTriggerTelegramAutoSend={triggerTelegramAutoSend}
                 />
               )}
 
-              {activeTab === 'manage' && (
+              {activeTab === 'manage' && isPrivileged && (
                 <StaffAndPagesManager
+                  currentUserUid={profile.uid}
+                  currentUserRole={userRole}
+                  teamUsers={teamUsers}
                   staff={data.staff}
                   pages={data.pages}
+                  onUpdateUserRoleAndStaff={updateUserRoleAndStaff}
                   onCreateStaff={createStaff}
                   onUpdateStaff={updateStaff}
                   onDeleteStaff={deleteStaff}

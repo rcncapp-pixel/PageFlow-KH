@@ -34,6 +34,7 @@ interface PageTrackingTableProps {
   onQuickPatch: (id: string, patch: Partial<EntryInput>) => Promise<void>;
   onEditEntry: (entry: DailyPageMetric) => void;
   onDeleteEntry: (id: string) => Promise<void>;
+  canDelete?: boolean;
 }
 
 type MetricKey =
@@ -55,6 +56,7 @@ export function PageTrackingTable({
   onQuickPatch,
   onEditEntry,
   onDeleteEntry,
+  canDelete = true,
 }: PageTrackingTableProps) {
   const [viewMode, setViewMode] = useState<'album' | 'table'>('album');
   const [searchQuery, setSearchQuery] = useState('');
@@ -415,14 +417,16 @@ export function PageTrackingTable({
               >
                 <Pencil className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteId(entry.id)}
-                className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-                title="លុប"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(entry.id)}
+                  className="flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 text-slate-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                  title="លុប"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           )}
         </td>

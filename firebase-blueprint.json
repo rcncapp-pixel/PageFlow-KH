@@ -1,0 +1,304 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "staff"]
+        },
+        "staffId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Sales page staff member directory entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "off"]
+        },
+        "assignedUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "role", "phone", "status", "assignedUid", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "SalesPage": {
+      "title": "SalesPage",
+      "description": "Sales page managed by a staff member.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["Facebook", "TikTok", "Instagram", "Telegram"]
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assignedUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "platform", "staffId", "assignedUid", "category", "isActive", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "DailyPageMetric": {
+      "title": "DailyPageMetric",
+      "description": "Daily chat and comment-image tracking metrics for a sales page.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "batchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "botAbandonedCount": {
+          "type": "integer"
+        },
+        "customerRepliedCount": {
+          "type": "integer"
+        },
+        "customerNoReplyCount": {
+          "type": "integer"
+        },
+        "staffSlowReplyCount": {
+          "type": "integer"
+        },
+        "commentImagePostedCount": {
+          "type": "integer"
+        },
+        "commentImageNotPostedCount": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "batchId",
+        "date",
+        "staffId",
+        "pageId",
+        "createdByUid",
+        "botAbandonedCount",
+        "customerRepliedCount",
+        "customerNoReplyCount",
+        "staffSlowReplyCount",
+        "commentImagePostedCount",
+        "commentImageNotPostedCount",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TelegramAutoConfigDoc": {
+      "title": "TelegramAutoConfigDoc",
+      "description": "Automatic Telegram PNG delivery schedule configuration.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "sendTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["combined", "per_staff"]
+        },
+        "scale": { "type": "integer" },
+        "sendOnSubmit": { "type": "boolean" },
+        "skipIfEmpty": { "type": "boolean" },
+        "lastSentDate": { "type": "string", "maxLength": 20 },
+        "lastSentAt": { "type": "string", "maxLength": 40 },
+        "lastSentSummary": { "type": "string", "maxLength": 300 },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enabled",
+        "sendTime",
+        "mode",
+        "scale",
+        "sendOnSubmit",
+        "skipIfEmpty",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User accounts with strict RBAC roles (admin, manager, staff) and staffId assignment."
+    },
+    "/staffMembers/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Directory of staff members who manage sales pages."
+    },
+    "/salesPages/{pageId}": {
+      "schema": { "$ref": "#/entities/SalesPage" },
+      "description": "Sales pages assigned to staff members."
+    },
+    "/dailyMetrics/{entryId}": {
+      "schema": { "$ref": "#/entities/DailyPageMetric" },
+      "description": "Daily chat and comment-image tracking entries grouped by batchId."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/TelegramAutoConfigDoc" },
+      "description": "System-wide Telegram automatic PNG schedule configuration."
+    }
+  }
+}

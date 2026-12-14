@@ -7,6 +7,16 @@
       "maxDuration": 60,
       "includeFiles": "fonts/**,data/**"
     },
+    "api/telegram/auto-send.ts": {
+      "maxDuration": 60,
+      "includeFiles": "fonts/**"
+    },
+    "api/telegram/send-photo.ts": {
+      "maxDuration": 30
+    },
+    "api/telegram/status.ts": {
+      "maxDuration": 10
+    },
     "api/health.ts": {
       "maxDuration": 10
     }

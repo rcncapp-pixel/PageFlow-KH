@@ -15,6 +15,7 @@ import type {
 interface TelegramAutoSettingsCardProps {
   config: TelegramAutoScheduleConfig | undefined;
   selectedDate: string;
+  canEditConfig?: boolean;
   onUpdateConfig: (
     patch: Partial<TelegramAutoScheduleConfig>,
   ) => Promise<TelegramAutoScheduleConfig>;
@@ -43,6 +44,7 @@ const DEFAULT_CONFIG: TelegramAutoScheduleConfig = {
 export function TelegramAutoSettingsCard({
   config,
   selectedDate,
+  canEditConfig = true,
   onUpdateConfig,
   onTriggerAutoSend,
 }: TelegramAutoSettingsCardProps) {
@@ -177,7 +179,7 @@ export function TelegramAutoSettingsCard({
             <input
               type="checkbox"
               checked={effective.enabled}
-              disabled={saving}
+              disabled={saving || !canEditConfig}
               onChange={(e) => void handlePatch({ enabled: e.target.checked })}
               className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
             />
@@ -233,13 +235,13 @@ export function TelegramAutoSettingsCard({
               <input
                 type="time"
                 value={effective.sendTime}
-                disabled={saving}
+                disabled={saving || !canEditConfig}
                 onChange={(e) => {
                   if (e.target.value) {
                     void handlePatch({ sendTime: e.target.value });
                   }
                 }}
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
               />
             </div>
 
@@ -249,13 +251,13 @@ export function TelegramAutoSettingsCard({
               </label>
               <select
                 value={effective.mode}
-                disabled={saving}
+                disabled={saving || !canEditConfig}
                 onChange={(e) =>
                   void handlePatch({
                     mode: e.target.value as TelegramAutoMode,
                   })
                 }
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
               >
                 <option value="per_staff">
                   បំបែកតាម Album បុគ្គលិកម្នាក់ៗ
@@ -270,13 +272,13 @@ export function TelegramAutoSettingsCard({
               </label>
               <select
                 value={effective.scale}
-                disabled={saving}
+                disabled={saving || !canEditConfig}
                 onChange={(e) =>
                   void handlePatch({
                     scale: Number(e.target.value) === 2 ? 2 : 3,
                   })
                 }
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
               >
                 <option value={3}>3x ច្បាស់ខ្លាំង (Ultra-HD 4440px)</option>
                 <option value={2}>2x HD (2960px)</option>
@@ -289,7 +291,7 @@ export function TelegramAutoSettingsCard({
               <input
                 type="checkbox"
                 checked={effective.sendOnSubmit}
-                disabled={saving}
+                disabled={saving || !canEditConfig}
                 onChange={(e) =>
                   void handlePatch({ sendOnSubmit: e.target.checked })
                 }
@@ -304,7 +306,7 @@ export function TelegramAutoSettingsCard({
               <input
                 type="checkbox"
                 checked={effective.skipIfEmpty}
-                disabled={saving}
+                disabled={saving || !canEditConfig}
                 onChange={(e) =>
                   void handlePatch({ skipIfEmpty: e.target.checked })
                 }

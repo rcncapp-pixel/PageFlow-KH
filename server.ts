@@ -898,10 +898,76 @@ async function startServer() {
 
   app.post('/api/telegram/auto-send', async (req, res) => {
     const body = req.body ?? {};
-    const date = sanitizeText(body.date, 20) || undefined;
-    const mode =
-      body.mode === 'combined' || body.mode === 'per_staff' ? body.mode : undefined;
-    const scale = body.scale === 2 || body.scale === 3 ? body.scale : undefined;
+    const date = sanitizeText(body.date, 20) || getCambodiaNow().date;
+    const mode: TelegramAutoMode =
+      body.mode === 'combined' || body.mode === 'per_staff'
+        ? body.mode
+        : getAutoConfig().mode;
+    const scale: 2 | 3 =
+      body.scale === 2 || body.scale === 3 ? body.scale : getAutoConfig().scale;
+
+    const rawSnapshot = body.storeSnapshot as Partial<StoreData> | undefined;
+    if (
+      rawSnapshot &&
+      Array.isArray(rawSnapshot.staff) &&
+      Array.isArray(rawSnapshot.pages) &&
+      Array.isArray(rawSnapshot.entries)
+    ) {
+      const snapshotStore: StoreData = {
+        staff: rawSnapshot.staff,
+        pages: rawSnapshot.pages,
+        entries: rawSnapshot.entries,
+      };
+      const albums = buildAlbumsForDate(snapshotStore, date, mode);
+      if (albums.length === 0) {
+        const emptyMsg = `មិនមានទិន្នន័យសម្រាប់ថ្ងៃ ${date} ដើម្បីផ្ញើទេ។`;
+        res.status(400).json({
+          ok: false,
+          sentCount: 0,
+          date,
+          summary: emptyMsg,
+          error: emptyMsg,
+          config: getAutoConfig(),
+        });
+        return;
+      }
+
+      let sentCount = 0;
+      for (const album of albums) {
+        const result = await sendAlbumToTelegramGroup(album, scale);
+        if (!result.ok) {
+          const errMsg = result.error || 'ការផ្ញើទៅ Telegram Group បរាជ័យ។';
+          const updated = await updateAutoConfigPatch({
+            lastSentAt: new Date().toISOString(),
+            lastSentSummary: `បរាជ័យ (${date})៖ ${errMsg}`,
+          });
+          res.status(400).json({
+            ok: false,
+            sentCount,
+            date,
+            summary: errMsg,
+            error: errMsg,
+            config: updated,
+          });
+          return;
+        }
+        sentCount += 1;
+      }
+
+      const summary = `បានផ្ញើ ${sentCount} រូបភាព PNG (${scale}x) សម្រាប់ថ្ងៃ ${date} ដោយជោគជ័យ`;
+      const updated = await updateAutoConfigPatch({
+        lastSentAt: new Date().toISOString(),
+        lastSentSummary: summary,
+      });
+      res.json({
+        ok: true,
+        sentCount,
+        date,
+        summary,
+        config: updated,
+      });
+      return;
+    }
 
     const result = await runAutoSendForDate({
       date,

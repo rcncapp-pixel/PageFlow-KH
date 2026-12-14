@@ -1,0 +1,311 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]*$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'rcncapp@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && hasUserDoc() && userRole() == 'admin');
+    }
+
+    function isManager() {
+      return isVerifiedUser() && hasUserDoc() && userRole() == 'manager';
+    }
+
+    function isAdminOrManager() {
+      return isAdmin() || isManager();
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'staffId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['admin', 'manager', 'staff'] &&
+        (!('staffId' in data) || isValidOptionalId(data.staffId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffMember(data) {
+      return data.keys().hasAll(['id', 'name', 'role', 'phone', 'status', 'assignedUid', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'role', 'phone', 'status', 'assignedUid', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.role is string && data.role.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.status in ['active', 'off'] &&
+        isValidOptionalId(data.assignedUid) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSalesPage(data) {
+      return data.keys().hasAll(['id', 'name', 'platform', 'staffId', 'assignedUid', 'category', 'isActive', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'platform', 'staffId', 'assignedUid', 'category', 'isActive', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.platform in ['Facebook', 'TikTok', 'Instagram', 'Telegram'] &&
+        isValidId(data.staffId) &&
+        isValidOptionalId(data.assignedUid) &&
+        data.category is string && data.category.size() <= 120 &&
+        data.isActive is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isNonNegativeInt(val) {
+      return val is int && val >= 0 && val <= 1000000;
+    }
+
+    function isValidDailyMetric(data) {
+      return data.keys().hasAll([
+          'id', 'batchId', 'date', 'staffId', 'pageId', 'createdByUid',
+          'botAbandonedCount', 'customerRepliedCount', 'customerNoReplyCount',
+          'staffSlowReplyCount', 'commentImagePostedCount', 'commentImageNotPostedCount',
+          'note', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'batchId', 'date', 'staffId', 'pageId', 'createdByUid',
+          'botAbandonedCount', 'customerRepliedCount', 'customerNoReplyCount',
+          'staffSlowReplyCount', 'commentImagePostedCount', 'commentImageNotPostedCount',
+          'note', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.batchId) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        isValidId(data.staffId) &&
+        isValidId(data.pageId) &&
+        isValidId(data.createdByUid) &&
+        isNonNegativeInt(data.botAbandonedCount) &&
+        isNonNegativeInt(data.customerRepliedCount) &&
+        isNonNegativeInt(data.customerNoReplyCount) &&
+        isNonNegativeInt(data.staffSlowReplyCount) &&
+        isNonNegativeInt(data.commentImagePostedCount) &&
+        isNonNegativeInt(data.commentImageNotPostedCount) &&
+        data.note is string && data.note.size() <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTelegramConfig(data) {
+      return data.keys().hasAll(['enabled', 'sendTime', 'mode', 'scale', 'sendOnSubmit', 'skipIfEmpty', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['enabled', 'sendTime', 'mode', 'scale', 'sendOnSubmit', 'skipIfEmpty', 'lastSentDate', 'lastSentAt', 'lastSentSummary', 'updatedByUid', 'updatedAt']) &&
+        data.enabled is bool &&
+        data.sendTime is string && data.sendTime.size() == 5 && data.sendTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
+        data.mode in ['combined', 'per_staff'] &&
+        data.scale in [2, 3] &&
+        data.sendOnSubmit is bool &&
+        data.skipIfEmpty is bool &&
+        (!('lastSentDate' in data) || (data.lastSentDate is string && data.lastSentDate.size() <= 20)) &&
+        (!('lastSentAt' in data) || (data.lastSentAt is string && data.lastSentAt.size() <= 40)) &&
+        (!('lastSentSummary' in data) || (data.lastSentSummary is string && data.lastSentSummary.size() <= 300)) &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 4. Connection Probe Document
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+    }
+
+    // 5. Users Collection (PII isolated to owner, manager, and admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrManager());
+      allow list: if isAdminOrManager();
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('staffId' in incoming()) || incoming().staffId == '') &&
+        (isBootstrapAdmin() ? incoming().role == 'admin' : incoming().role == 'staff');
+
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'staffId', 'displayName', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // 6. Staff Members Collection
+    match /staffMembers/{staffId} {
+      allow get: if isValidId(staffId) && (isAdminOrManager() || (isVerifiedUser() && existing().assignedUid == request.auth.uid));
+      allow list: if isAdminOrManager() || (isVerifiedUser() && resource.data.assignedUid == request.auth.uid);
+
+      allow create: if isValidId(staffId) &&
+        isAdminOrManager() &&
+        isValidStaffMember(incoming()) &&
+        incoming().id == staffId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(staffId) &&
+        isAdminOrManager() &&
+        isValidStaffMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'phone', 'status', 'assignedUid', 'updatedAt']);
+
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    // 7. Sales Pages Collection
+    match /salesPages/{pageId} {
+      allow get: if isValidId(pageId) && (isAdminOrManager() || (isVerifiedUser() && existing().assignedUid == request.auth.uid));
+      allow list: if isAdminOrManager() || (isVerifiedUser() && resource.data.assignedUid == request.auth.uid);
+
+      allow create: if isValidId(pageId) &&
+        isAdminOrManager() &&
+        isValidSalesPage(incoming()) &&
+        incoming().id == pageId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/staffMembers/$(incoming().staffId));
+
+      allow update: if isValidId(pageId) &&
+        isAdminOrManager() &&
+        isValidSalesPage(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/staffMembers/$(incoming().staffId)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'platform', 'staffId', 'assignedUid', 'category', 'isActive', 'updatedAt']);
+
+      allow delete: if isValidId(pageId) && isAdmin();
+    }
+
+    // 8. Daily Page Metrics Collection (Real-Time Tracking & Albums)
+    match /dailyMetrics/{entryId} {
+      allow get: if isValidId(entryId) && (isAdminOrManager() || (isVerifiedUser() && existing().createdByUid == request.auth.uid));
+      allow list: if isAdminOrManager() || (isVerifiedUser() && resource.data.createdByUid == request.auth.uid);
+
+      allow create: if isValidId(entryId) &&
+        isVerifiedUser() &&
+        isValidDailyMetric(incoming()) &&
+        incoming().id == entryId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/staffMembers/$(incoming().staffId)) &&
+        exists(/databases/$(database)/documents/salesPages/$(incoming().pageId)) &&
+        (isAdminOrManager() || get(/databases/$(database)/documents/salesPages/$(incoming().pageId)).data.assignedUid == request.auth.uid);
+
+      allow update: if isValidId(entryId) &&
+        isVerifiedUser() &&
+        isValidDailyMetric(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().batchId == existing().batchId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdminOrManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'staffId', 'pageId',
+            'botAbandonedCount', 'customerRepliedCount', 'customerNoReplyCount',
+            'staffSlowReplyCount', 'commentImagePostedCount', 'commentImageNotPostedCount',
+            'note', 'updatedAt'
+          ])) ||
+          (existing().createdByUid == request.auth.uid &&
+            incoming().staffId == existing().staffId &&
+            incoming().pageId == existing().pageId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date',
+              'botAbandonedCount', 'customerRepliedCount', 'customerNoReplyCount',
+              'staffSlowReplyCount', 'commentImagePostedCount', 'commentImageNotPostedCount',
+              'note', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+
+    // 9. App Settings (Telegram Auto Schedule Config)
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'telegram_auto' && isAdminOrManager();
+      allow list: if false;
+
+      allow create: if isValidId(settingId) &&
+        settingId == 'telegram_auto' &&
+        isAdmin() &&
+        isValidTelegramConfig(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId) &&
+        settingId == 'telegram_auto' &&
+        isAdmin() &&
+        isValidTelegramConfig(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'sendTime', 'mode', 'scale', 'sendOnSubmit', 'skipIfEmpty',
+          'lastSentDate', 'lastSentAt', 'lastSentSummary', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}
