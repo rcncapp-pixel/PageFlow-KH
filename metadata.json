@@ -1,0 +1,6 @@
+{
+  "name": "PageFlow KH — គ្រប់គ្រងបុគ្គលិកកាន់ Page លក់",
+  "description": "ប្រព័ន្ធគ្រប់គ្រង និងតាមដានប្រសិទ្ធភាពបុគ្គលិកកាន់ Page លក់ Real-Time ជាមួយក្រាហ្វស្ថិតិ និងរបាយការណ៍ប្រចាំថ្ងៃ។",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
