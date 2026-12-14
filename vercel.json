@@ -5,11 +5,15 @@
   "functions": {
     "api/cron/telegram-report.ts": {
       "maxDuration": 60,
-      "includeFiles": "fonts/**,data/**"
+      "includeFiles": "fonts/**,data/**,firebase-applet-config.json"
     },
     "api/telegram/auto-send.ts": {
       "maxDuration": 60,
       "includeFiles": "fonts/**"
+    },
+    "api/telegram/sync-snapshot.ts": {
+      "maxDuration": 15,
+      "includeFiles": "firebase-applet-config.json"
     },
     "api/telegram/send-photo.ts": {
       "maxDuration": 30

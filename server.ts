@@ -22,6 +22,10 @@ import {
   sendAlbumToTelegramGroup,
   sendPngBufferToTelegram,
 } from './serverTelegramPng.ts';
+import {
+  sanitizeStoreData,
+  verifyFirebaseIdToken,
+} from './serverSnapshotStore.ts';
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -533,6 +537,60 @@ async function startServer() {
     });
   });
 
+  async function handleSyncSnapshot(req: express.Request, res: express.Response) {
+    const authHeader =
+      typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+
+    let authorized = false;
+    if (bearer && isCronSecretAuthorized(req)) {
+      const hasSecretConfigured = Boolean(
+        process.env.CRON_SECRET?.trim() || process.env.TELEGRAM_CRON_SECRET?.trim(),
+      );
+      if (hasSecretConfigured) authorized = true;
+    }
+
+    if (!authorized && bearer) {
+      try {
+        await verifyFirebaseIdToken(bearer);
+        authorized = true;
+      } catch {
+        authorized = false;
+      }
+    }
+
+    if (!authorized) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+
+    try {
+      const clean = sanitizeStoreData(req.body);
+      store = {
+        staff: clean.staff,
+        pages: clean.pages,
+        entries: clean.entries,
+        telegramAutoConfig: normalizeTelegramAutoConfig({
+          ...getAutoConfig(),
+          ...(clean.telegramAutoConfig ?? {}),
+        }),
+      };
+      await persistStore();
+      res.json({
+        ok: true,
+        persisted: true,
+        backend: 'remote_api',
+      });
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid snapshot payload.' });
+    }
+  }
+
+  app.post('/api/sync-snapshot', handleSyncSnapshot);
+  app.post('/api/telegram/sync-snapshot', handleSyncSnapshot);
+
   // Entries CRUD
   app.post('/api/entries', async (req, res) => {
     const body = req.body ?? {};
@@ -862,6 +920,7 @@ async function startServer() {
     res.json({
       configured,
       cronSecretEnabled,
+      snapshotStorage: { configured: true, backend: 'remote_api' },
       config: getAutoConfig(),
       cambodiaNow: getCambodiaNow(),
     });
@@ -991,6 +1050,11 @@ async function startServer() {
     }
 
     const force = req.query.force === '1' || req.query.force === 'true';
+    const checkSchedule =
+      req.query.checkSchedule === '1' ||
+      req.query.checkSchedule === 'true' ||
+      req.query.scheduled === '1' ||
+      req.query.scheduled === 'true';
     const date =
       typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
         ? req.query.date
@@ -1001,6 +1065,38 @@ async function startServer() {
         : undefined;
     const scale: 2 | 3 | undefined =
       req.query.scale === '2' ? 2 : req.query.scale === '3' ? 3 : undefined;
+
+    const cfg = getAutoConfig();
+    if (!force && !cfg.enabled) {
+      res.json({
+        ok: true,
+        skipped: true,
+        reason: 'disabled',
+        sentCount: 0,
+        date: date ?? getCambodiaNow().date,
+        summary: 'មុខងារផ្ញើស្វ័យប្រវត្តិកំពុងបិទ។',
+        config: cfg,
+      });
+      return;
+    }
+
+    if (checkSchedule && !force) {
+      const nowKh = getCambodiaNow();
+      if (nowKh.timeHHMM < cfg.sendTime) {
+        res.json({
+          ok: true,
+          skipped: true,
+          reason: 'before_send_time',
+          sentCount: 0,
+          date: date ?? nowKh.date,
+          sendTime: cfg.sendTime,
+          currentTime: nowKh.timeHHMM,
+          summary: `មិនទាន់ដល់ម៉ោងកំណត់ (${cfg.sendTime} · បច្ចុប្បន្ន ${nowKh.timeHHMM})។`,
+          config: cfg,
+        });
+        return;
+      }
+    }
 
     const result = await runAutoSendForDate({
       date,

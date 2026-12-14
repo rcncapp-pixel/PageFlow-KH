@@ -4,6 +4,7 @@ import {
   Clock,
   Copy,
   Eye,
+  RefreshCw,
   Send,
   Settings2,
 } from 'lucide-react';
@@ -11,6 +12,7 @@ import type {
   TelegramAutoMode,
   TelegramAutoScheduleConfig,
 } from '../types.ts';
+import type { SnapshotSyncState } from '../hooks/useRealtimeStore.ts';
 
 interface TelegramAutoSettingsCardProps {
   config: TelegramAutoScheduleConfig | undefined;
@@ -30,6 +32,8 @@ interface TelegramAutoSettingsCardProps {
     summary: string;
     config: TelegramAutoScheduleConfig;
   }>;
+  snapshotSyncState?: SnapshotSyncState;
+  onSyncSnapshotNow?: () => Promise<{ persisted: boolean; backend?: string }>;
 }
 
 const DEFAULT_CONFIG: TelegramAutoScheduleConfig = {
@@ -47,24 +51,44 @@ export function TelegramAutoSettingsCard({
   canEditConfig = true,
   onUpdateConfig,
   onTriggerAutoSend,
+  snapshotSyncState,
+  onSyncSnapshotNow,
 }: TelegramAutoSettingsCardProps) {
   const effective = config ?? DEFAULT_CONFIG;
   const [expanded, setExpanded] = useState(false);
   const [botConfigured, setBotConfigured] = useState<boolean | null>(null);
+  const [snapshotBackendConfigured, setSnapshotBackendConfigured] = useState<
+    boolean | null
+  >(null);
+  const [snapshotBackendName, setSnapshotBackendName] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [sendingNow, setSendingNow] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [copiedScheduleCron, setCopiedScheduleCron] = useState(false);
+  const [copiedVercelCron, setCopiedVercelCron] = useState(false);
   const [showServerPreview, setShowServerPreview] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     void fetch('/api/telegram/status')
       .then((r) => r.json())
-      .then((json: { configured?: boolean }) => {
-        if (!cancelled) setBotConfigured(Boolean(json.configured));
-      })
+      .then(
+        (json: {
+          configured?: boolean;
+          snapshotStorage?: { configured?: boolean; backend?: string };
+        }) => {
+          if (cancelled) return;
+          setBotConfigured(Boolean(json.configured));
+          if (json.snapshotStorage) {
+            setSnapshotBackendConfigured(
+              Boolean(json.snapshotStorage.configured),
+            );
+            setSnapshotBackendName(json.snapshotStorage.backend ?? '');
+          }
+        },
+      )
       .catch(() => {
         if (!cancelled) setBotConfigured(false);
       });
@@ -110,23 +134,40 @@ export function TelegramAutoSettingsCard({
     }
   };
 
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/telegram/auto-send`
-      : '/api/telegram/auto-send';
-
-  const vercelCronUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/cron/telegram-report`
-      : '/api/cron/telegram-report';
-
-  const [copiedVercelCron, setCopiedVercelCron] = useState(false);
-
-  const handleCopyWebhook = async () => {
+  const handleManualSync = async () => {
+    if (!onSyncSnapshotNow) return;
+    setSyncingNow(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
     try {
-      await navigator.clipboard.writeText(webhookUrl);
-      setCopiedWebhook(true);
-      window.setTimeout(() => setCopiedWebhook(false), 2500);
+      const res = await onSyncSnapshotNow();
+      if (res.persisted) {
+        setStatusMessage(
+          'បាន Sync ទិន្នន័យចុងក្រោយទៅកាន់ Server សម្រាប់ Vercel Cron ដោយជោគជ័យ!',
+        );
+      } else {
+        setErrorMessage(
+          'មិនទាន់ភ្ជាប់ Cloud Snapshot Storage (KV_REST_API_URL / BLOB_READ_WRITE_TOKEN / PAGEFLOW_API_URL) លើ Vercel ទេ។',
+        );
+      }
+    } finally {
+      setSyncingNow(false);
+    }
+  };
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const vercelDailyCronUrl = origin
+    ? `${origin}/api/cron/telegram-report`
+    : '/api/cron/telegram-report';
+  const scheduleCheckCronUrl = origin
+    ? `${origin}/api/cron/telegram-report?checkSchedule=1`
+    : '/api/cron/telegram-report?checkSchedule=1';
+
+  const handleCopyScheduleCron = async () => {
+    try {
+      await navigator.clipboard.writeText(scheduleCheckCronUrl);
+      setCopiedScheduleCron(true);
+      window.setTimeout(() => setCopiedScheduleCron(false), 2500);
     } catch {
       // Ignore clipboard failures
     }
@@ -134,7 +175,7 @@ export function TelegramAutoSettingsCard({
 
   const handleCopyVercelCron = async () => {
     try {
-      await navigator.clipboard.writeText(vercelCronUrl);
+      await navigator.clipboard.writeText(vercelDailyCronUrl);
       setCopiedVercelCron(true);
       window.setTimeout(() => setCopiedVercelCron(false), 2500);
     } catch {
@@ -147,6 +188,10 @@ export function TelegramAutoSettingsCard({
   )}&mode=${effective.mode}&scale=${effective.scale}&t=${encodeURIComponent(
     effective.lastSentAt ?? '0',
   )}`;
+
+  const hasCloudSync =
+    snapshotSyncState?.status === 'persisted' ||
+    snapshotBackendConfigured === true;
 
   return (
     <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -169,7 +214,7 @@ export function TelegramAutoSettingsCard({
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              ម៉ាស៊ីនមេ និង Vercel Cron បង្កើតរូបភាព PNG ស្តង់ដារ (3x Ultra-HD) ហើយផ្ញើទៅ Telegram Group ដោយស្វ័យប្រវត្តិ ទោះបីជាមិនបានបើក Web app ឬ Browser ក៏ដោយ
+              ផ្ញើស្វ័យប្រវត្តិដល់ម៉ោងកំណត់ (ពេលបើក Tab នេះ ឬតាម Vercel Cron + External Cron ពេលបិទ Browser) ជា PNG 3x Ultra-HD
             </p>
           </div>
         </div>
@@ -208,6 +253,18 @@ export function TelegramAutoSettingsCard({
               សូមកំណត់ <strong className="font-mono">TELEGRAM_BOT_TOKEN</strong> និង{' '}
               <strong className="font-mono">TELEGRAM_CHAT_ID</strong> នៅក្នុងផ្ទាំង Secrets
               របស់ម៉ាស៊ីនមេ ឬ Vercel Environment Variables ដើម្បីឲ្យផ្ញើ PNG ទៅ Telegram Group ដោយស្វ័យប្រវត្តិបាន។
+            </div>
+          )}
+
+          {snapshotBackendConfigured === false && (
+            <div
+              role="note"
+              className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-indigo-950"
+            >
+              <strong>ចំណាំសម្រាប់ការផ្ញើពេលបិទ Browser លើ Vercel៖</strong> ដោយសារទិន្នន័យរក្សាទុកក្នុង Cloud Firestore ផ្ទាល់ ដើម្បីឲ្យ Vercel Cron អានទិន្នន័យបានពេលបិទ Browser សូមភ្ជាប់{' '}
+              <strong className="font-mono">Vercel KV / Upstash Redis</strong> (ឬ{' '}
+              <strong className="font-mono">Vercel Blob</strong> ឬ{' '}
+              <strong className="font-mono">PAGEFLOW_API_URL</strong>) នៅក្នុង Vercel Project Settings → Storage / Environment Variables។ (ពេលបើក Tab នេះទុក ប្រព័ន្ធនឹងផ្ញើតាមម៉ោងកំណត់ដោយស្វ័យប្រវត្តិភ្លាមៗ!)
             </div>
           )}
 
@@ -316,62 +373,26 @@ export function TelegramAutoSettingsCard({
             </label>
           </div>
 
-          {/* Vercel Cron Automation Box */}
+          {/* Vercel Cron & Exact-Time Automation Box */}
           <div className="space-y-3 rounded-lg border border-indigo-100 bg-white p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-bold text-slate-900">
-                  ដំណើរការស្វ័យប្រវត្តិដោយប្រើ Vercel Cron (ទោះបិទ Browser ឬ Web app ក៏ដោយ)
+                  ១. ផ្ញើតាមម៉ោងដែលអ្នករើស ({effective.sendTime} កម្ពុជា) ទោះបិទ Browser (ប្រើជាមួយ Cron ឥតគិតថ្លៃ cron-job.org / Vercel Pro)
                 </div>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  កំណត់រួចជាស្រេចនៅក្នុង <span className="font-mono text-slate-700">vercel.json</span> (រត់រាល់ថ្ងៃម៉ោង 20:00 កម្ពុជា / <span className="font-mono">0 13 * * *</span> UTC) ជាមួយ Fonts ខ្មែរសម្រាប់បង្កើត PNG 3x Ultra-HD លើ Vercel។
+                  គម្រោង Vercel Free (Hobby) មិនអនុញ្ញាតឲ្យ Cron រត់រៀងរាល់នាទីទេ។ ដើម្បីឲ្យ Vercel ផ្ញើចំម៉ោង <strong className="font-mono text-slate-700">{effective.sendTime}</strong> ទោះបិទ Browser សូមដាក់តំណខាងក្រោមនេះក្នុង <span className="font-semibold text-slate-700">cron-job.org</span> (រត់រៀងរាល់ ១ នាទី)៖
                 </p>
                 <div className="mt-1.5 truncate font-mono text-[11px] text-indigo-700">
-                  GET {vercelCronUrl}
+                  GET {scheduleCheckCronUrl}
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => void handleCopyVercelCron()}
+                onClick={() => void handleCopyScheduleCron()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
               >
-                {copiedVercelCron ? (
-                  <>
-                    <Check className="h-3 w-3 text-emerald-600" />
-                    <span className="text-emerald-700">បានចម្លង Vercel URL</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    <span>ចម្លង Vercel Cron URL</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            <div className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
-              <span className="font-semibold text-slate-800">Environment Variables លើ Vercel៖</span>{' '}
-              ដាក់ <span className="font-mono text-slate-800">TELEGRAM_BOT_TOKEN</span>,{' '}
-              <span className="font-mono text-slate-800">TELEGRAM_CHAT_ID</span>,{' '}
-              <span className="font-mono text-slate-800">CRON_SECRET</span> និង{' '}
-              <span className="font-mono text-slate-800">PAGEFLOW_API_URL</span> (តំណភ្ជាប់ Web app មេនេះ) នៅក្នុង Vercel Project Settings ជាការស្រេច។
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-semibold text-slate-700">
-                  តំណ Webhook / Cron ផ្ទាល់របស់ Server
-                </div>
-                <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
-                  GET {webhookUrl}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyWebhook()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
-              >
-                {copiedWebhook ? (
+                {copiedScheduleCron ? (
                   <>
                     <Check className="h-3 w-3 text-emerald-600" />
                     <span className="text-emerald-700">បានចម្លង URL</span>
@@ -379,10 +400,68 @@ export function TelegramAutoSettingsCard({
                 ) : (
                   <>
                     <Copy className="h-3 w-3" />
-                    <span>ចម្លង URL</span>
+                    <span>ចម្លង Cron តាមម៉ោង</span>
                   </>
                 )}
               </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold text-slate-800">
+                  ២. Vercel Cron ប្រចាំថ្ងៃក្នុង vercel.json (Hobby Free: ម៉ោង 20:00 កម្ពុជា / 0 13 * * * UTC)
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                  GET {vercelDailyCronUrl}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyVercelCron()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+              >
+                {copiedVercelCron ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span className="text-emerald-700">បានចម្លង URL</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>ចម្លង Vercel URL</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold text-slate-800">
+                  ស្ថានភាព Sync ទិន្នន័យសម្រាប់ Vercel Cron៖
+                </span>{' '}
+                {hasCloudSync ? (
+                  <span className="font-semibold text-emerald-700">
+                    បានភ្ជាប់រួចរាល់ ({snapshotSyncState?.backend || snapshotBackendName || 'Cloud'})
+                  </span>
+                ) : (
+                  <span className="text-amber-700">
+                    មិនទាន់ភ្ជាប់ (សូមដាក់ Vercel KV <span className="font-mono">KV_REST_API_URL</span> ឬ <span className="font-mono">BLOB_READ_WRITE_TOKEN</span> ឬ <span className="font-mono">PAGEFLOW_API_URL</span>)
+                  </span>
+                )}
+              </div>
+              {onSyncSnapshotNow && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualSync()}
+                  disabled={syncingNow}
+                  className="inline-flex h-7 items-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${syncingNow ? 'animate-spin' : ''}`}
+                  />
+                  <span>Sync ទិន្នន័យឥឡូវ</span>
+                </button>
+              )}
             </div>
           </div>
 

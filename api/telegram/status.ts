@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getCambodiaNow } from '../../serverTelegramPng.ts';
+import { getSnapshotStorageInfo } from '../../serverSnapshotStore.ts';
 
 export default function handler(_req: IncomingMessage, res: ServerResponse): void {
   const configured = Boolean(
@@ -8,6 +9,7 @@ export default function handler(_req: IncomingMessage, res: ServerResponse): voi
   const cronSecretEnabled = Boolean(
     process.env.CRON_SECRET?.trim() || process.env.TELEGRAM_CRON_SECRET?.trim(),
   );
+  const snapshotStorage = getSnapshotStorageInfo();
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -16,6 +18,7 @@ export default function handler(_req: IncomingMessage, res: ServerResponse): voi
     JSON.stringify({
       configured,
       cronSecretEnabled,
+      snapshotStorage,
       cambodiaNow: getCambodiaNow(),
     }),
   );

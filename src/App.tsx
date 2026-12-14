@@ -69,6 +69,8 @@ export default function App() {
     seedInitialDemoData,
     updateTelegramAutoConfig,
     triggerTelegramAutoSend,
+    snapshotSyncState,
+    syncSnapshotNow,
   } = useRealtimeStore();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
@@ -620,6 +622,8 @@ export default function App() {
                   canEditTelegramConfig={isAdmin}
                   onUpdateTelegramAutoConfig={updateTelegramAutoConfig}
                   onTriggerTelegramAutoSend={triggerTelegramAutoSend}
+                  snapshotSyncState={snapshotSyncState}
+                  onSyncSnapshotNow={syncSnapshotNow}
                 />
               )}
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -92,12 +92,46 @@ function sanitizeInt(val: unknown): number {
 }
 
 function formatTodayDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getCambodiaNowClient().date;
 }
+
+function getCambodiaNowClient(): { date: string; timeHHMM: string } {
+  try {
+    const now = new Date();
+    const dateParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Phnom_Penh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const timeParts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Phnom_Penh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(now);
+    const getPart = (parts: Intl.DateTimeFormatPart[], type: string) =>
+      parts.find((p) => p.type === type)?.value ?? '00';
+    return {
+      date: `${getPart(dateParts, 'year')}-${getPart(dateParts, 'month')}-${getPart(dateParts, 'day')}`,
+      timeHHMM: `${getPart(timeParts, 'hour')}:${getPart(timeParts, 'minute')}`,
+    };
+  } catch {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return { date: `${y}-${m}-${d}`, timeHHMM: `${hh}:${mm}` };
+  }
+}
+
+export type SnapshotSyncState = {
+  status: 'idle' | 'syncing' | 'persisted' | 'no_cloud_storage' | 'error';
+  backend?: string;
+  lastSyncedAt?: string;
+};
 
 export function useRealtimeStore() {
   const [authReady, setAuthReady] = useState(false);
@@ -117,6 +151,23 @@ export function useRealtimeStore() {
   const [error, setError] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [snapshotSyncState, setSnapshotSyncState] = useState<SnapshotSyncState>({
+    status: 'idle',
+  });
+
+  const latestDataRef = useRef<StoreData>(data);
+  const latestProfileRef = useRef<UserProfile | null>(profile);
+  const latestUserRef = useRef<User | null>(firebaseUser);
+  const schedulerBusyRef = useRef(false);
+  const schedulerCooldownRef = useRef<{ key: string; until: number }>({
+    key: '',
+    until: 0,
+  });
+  const lastSyncedDigestRef = useRef<string>('');
+
+  latestDataRef.current = data;
+  latestProfileRef.current = profile;
+  latestUserRef.current = firebaseUser;
 
   if (fatalError) {
     throw fatalError;
@@ -535,13 +586,15 @@ export function useRealtimeStore() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return {
+      const created: DailyPageMetric = {
         ...input,
         id,
         batchId,
         createdByUid: uid,
         updatedAt: new Date().toISOString(),
       };
+      void fireAutoSendOnSubmit([created], created.date);
+      return created;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, docPath);
     }
@@ -600,6 +653,9 @@ export function useRealtimeStore() {
 
     try {
       await batch.commit();
+      if (createdList.length > 0) {
+        void fireAutoSendOnSubmit(createdList, input.date.slice(0, 10));
+      }
       return createdList;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'dailyMetrics');
@@ -1073,6 +1129,11 @@ export function useRealtimeStore() {
   ): Promise<TelegramAutoScheduleConfig> => {
     const uid = requireUid();
     const current = data.telegramAutoConfig ?? DEFAULT_TELEGRAM_CONFIG;
+    const isReschedulingFutureTimeToday =
+      typeof patch.sendTime === 'string' &&
+      patch.sendTime !== current.sendTime &&
+      patch.sendTime > getCambodiaNowClient().timeHHMM;
+
     const next: TelegramAutoScheduleConfig = {
       enabled:
         typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
@@ -1094,7 +1155,9 @@ export function useRealtimeStore() {
         typeof patch.skipIfEmpty === 'boolean'
           ? patch.skipIfEmpty
           : current.skipIfEmpty,
-      lastSentDate: patch.lastSentDate ?? current.lastSentDate,
+      lastSentDate: isReschedulingFutureTimeToday
+        ? ''
+        : (patch.lastSentDate ?? current.lastSentDate),
       lastSentAt: patch.lastSentAt ?? current.lastSentAt,
       lastSentSummary: patch.lastSentSummary ?? current.lastSentSummary,
     };
@@ -1188,6 +1251,274 @@ export function useRealtimeStore() {
     };
   };
 
+  const persistTelegramMetaSilent = useCallback(
+    async (patch: Partial<TelegramAutoScheduleConfig>) => {
+      if (latestProfileRef.current?.role !== 'admin') return;
+      const uid = auth.currentUser?.uid;
+      if (!uid) return;
+      const current =
+        latestDataRef.current.telegramAutoConfig ?? DEFAULT_TELEGRAM_CONFIG;
+      const writePayload: Record<string, unknown> = {
+        enabled: patch.enabled ?? current.enabled,
+        sendTime: patch.sendTime ?? current.sendTime,
+        mode: patch.mode ?? current.mode,
+        scale: patch.scale ?? current.scale,
+        sendOnSubmit: patch.sendOnSubmit ?? current.sendOnSubmit,
+        skipIfEmpty: patch.skipIfEmpty ?? current.skipIfEmpty,
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      };
+      const nextDate = patch.lastSentDate ?? current.lastSentDate;
+      const nextAt = patch.lastSentAt ?? current.lastSentAt;
+      const nextSummary = patch.lastSentSummary ?? current.lastSentSummary;
+      if (nextDate !== undefined) {
+        writePayload.lastSentDate = nextDate.slice(0, 20);
+      }
+      if (nextAt !== undefined) {
+        writePayload.lastSentAt = nextAt.slice(0, 40);
+      }
+      if (nextSummary !== undefined) {
+        writePayload.lastSentSummary = nextSummary.slice(0, 300);
+      }
+      await setDoc(doc(db, 'appSettings', 'telegram_auto'), writePayload).catch(
+        () => undefined,
+      );
+    },
+    [],
+  );
+
+  const fireAutoSendOnSubmit = useCallback(
+    async (submittedEntries: DailyPageMetric[], entryDate: string) => {
+      const cfg = latestDataRef.current.telegramAutoConfig;
+      if (!cfg?.sendOnSubmit || submittedEntries.length === 0) return;
+
+      try {
+        const res = await fetch('/api/telegram/auto-send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            date: entryDate,
+            mode: 'per_staff',
+            scale: cfg.scale,
+            storeSnapshot: {
+              staff: latestDataRef.current.staff,
+              pages: latestDataRef.current.pages,
+              entries: submittedEntries,
+            },
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          summary?: string;
+          error?: string;
+        };
+        const summary = res.ok
+          ? body.summary || `ផ្ញើ PNG ស្វ័យប្រវត្តិក្រោយរក្សាទុក Form Card (${entryDate})`
+          : `បរាជ័យពេលផ្ញើស្វ័យប្រវត្តិ៖ ${body.error || 'Telegram error'}`;
+        await persistTelegramMetaSilent({
+          lastSentAt: new Date().toISOString(),
+          lastSentSummary: summary,
+        });
+      } catch {
+        // Non-blocking background send
+      }
+    },
+    [persistTelegramMetaSilent],
+  );
+
+  const syncSnapshotNow = useCallback(
+    async (overrideStore?: StoreData): Promise<{
+      persisted: boolean;
+      backend?: string;
+    }> => {
+      const user = latestUserRef.current;
+      const prof = latestProfileRef.current;
+      if (
+        !user ||
+        !prof ||
+        (prof.role !== 'admin' && prof.role !== 'manager')
+      ) {
+        return { persisted: false };
+      }
+
+      const payload = overrideStore ?? latestDataRef.current;
+      setSnapshotSyncState((prev) => ({ ...prev, status: 'syncing' }));
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/telegram/sync-snapshot', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          persisted?: boolean;
+          backend?: string;
+        };
+        if (!res.ok) {
+          setSnapshotSyncState({ status: 'error' });
+          return { persisted: false };
+        }
+        const nowIso = new Date().toISOString();
+        setSnapshotSyncState({
+          status: json.persisted ? 'persisted' : 'no_cloud_storage',
+          backend: json.backend,
+          lastSyncedAt: nowIso,
+        });
+        return {
+          persisted: Boolean(json.persisted),
+          backend: json.backend,
+        };
+      } catch {
+        setSnapshotSyncState({ status: 'error' });
+        return { persisted: false };
+      }
+    },
+    [],
+  );
+
+  // 3. Automatic Snapshot Sync to Vercel/Server whenever Admin/Manager data changes
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile || loading) return;
+    if (profile.role !== 'admin' && profile.role !== 'manager') return;
+
+    const digest = JSON.stringify({
+      staffCount: data.staff.length,
+      pagesCount: data.pages.length,
+      entriesCount: data.entries.length,
+      latestEntry: data.entries[0]?.updatedAt ?? '',
+      latestPage: data.pages[0]?.id ?? '',
+      latestStaff: data.staff[0]?.id ?? '',
+      cfg: data.telegramAutoConfig,
+    });
+
+    if (digest === lastSyncedDigestRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      lastSyncedDigestRef.current = digest;
+      void syncSnapshotNow(data);
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [authReady, firebaseUser, profile, loading, data, syncSnapshotNow]);
+
+  // 4. Browser-Open Admin Scheduler (fires automatically at configured Cambodia sendTime)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || loading) return;
+    if (profile?.role !== 'admin') return;
+    const cfg = data.telegramAutoConfig;
+    if (!cfg?.enabled) return;
+
+    // Reset failure cooldown whenever schedule settings change
+    schedulerCooldownRef.current = { key: '', until: 0 };
+
+    const checkAndRunScheduledSend = async () => {
+      if (schedulerBusyRef.current) return;
+      const liveData = latestDataRef.current;
+      const liveCfg = liveData.telegramAutoConfig;
+      if (!liveCfg?.enabled) return;
+
+      const { date: todayKh, timeHHMM } = getCambodiaNowClient();
+      if (liveCfg.lastSentDate === todayKh) return;
+      if (timeHHMM < liveCfg.sendTime) return;
+
+      const attemptKey = `${todayKh}_${liveCfg.sendTime}`;
+      if (
+        schedulerCooldownRef.current.key === attemptKey &&
+        Date.now() < schedulerCooldownRef.current.until
+      ) {
+        return;
+      }
+
+      schedulerBusyRef.current = true;
+      try {
+        const hasTodayEntries = liveData.entries.some((e) => e.date === todayKh);
+        if (!hasTodayEntries) {
+          const emptySummary = liveCfg.skipIfEmpty
+            ? `រំលងការផ្ញើស្វ័យប្រវត្តិ (${todayKh})៖ មិនទាន់មានទិន្នន័យ`
+            : `មិនមានទិន្នន័យសម្រាប់ថ្ងៃ ${todayKh} ដើម្បីផ្ញើស្វ័យប្រវត្តិទេ`;
+          await persistTelegramMetaSilent({
+            lastSentDate: todayKh,
+            lastSentAt: new Date().toISOString(),
+            lastSentSummary: emptySummary,
+          });
+          return;
+        }
+
+        const res = await fetch('/api/telegram/auto-send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            date: todayKh,
+            mode: liveCfg.mode,
+            scale: liveCfg.scale,
+            storeSnapshot: {
+              staff: liveData.staff,
+              pages: liveData.pages,
+              entries: liveData.entries,
+            },
+          }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          summary?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !body.ok) {
+          schedulerCooldownRef.current = {
+            key: attemptKey,
+            until: Date.now() + 120_000,
+          };
+          const errMsg = body.error || body.summary || 'ការផ្ញើស្វ័យប្រវត្តិបរាជ័យ។';
+          await persistTelegramMetaSilent({
+            lastSentAt: new Date().toISOString(),
+            lastSentSummary: `បរាជ័យ (${todayKh})៖ ${errMsg}`,
+          });
+          return;
+        }
+
+        const successSummary =
+          body.summary ||
+          `បានផ្ញើ PNG (${liveCfg.scale}x) ដោយស្វ័យប្រវត្តិសម្រាប់ថ្ងៃ ${todayKh} ដោយជោគជ័យ`;
+        await persistTelegramMetaSilent({
+          lastSentDate: todayKh,
+          lastSentAt: new Date().toISOString(),
+          lastSentSummary: successSummary,
+        });
+      } catch {
+        schedulerCooldownRef.current = {
+          key: attemptKey,
+          until: Date.now() + 120_000,
+        };
+      } finally {
+        schedulerBusyRef.current = false;
+      }
+    };
+
+    void checkAndRunScheduledSend();
+    const intervalId = window.setInterval(() => {
+      void checkAndRunScheduledSend();
+    }, 15_000);
+
+    return () => window.clearInterval(intervalId);
+  }, [
+    authReady,
+    firebaseUser,
+    loading,
+    profile?.role,
+    data.telegramAutoConfig?.enabled,
+    data.telegramAutoConfig?.sendTime,
+    data.telegramAutoConfig?.mode,
+    data.telegramAutoConfig?.scale,
+    data.telegramAutoConfig?.skipIfEmpty,
+    data.telegramAutoConfig?.lastSentDate,
+    persistTelegramMetaSilent,
+  ]);
+
   return {
     authReady,
     firebaseUser,
@@ -1202,6 +1533,8 @@ export function useRealtimeStore() {
     error,
     wsConnected: Boolean(authReady && firebaseUser && profile),
     lastSyncAt,
+    snapshotSyncState,
+    syncSnapshotNow,
     refresh: async () => {
       setError(null);
     },

@@ -17,6 +17,7 @@ import type {
 import { exportAlbumToPng, type ReportAlbum } from '../utils/albumExport.ts';
 import { TelegramShareModal } from './TelegramShareModal.tsx';
 import { TelegramAutoSettingsCard } from './TelegramAutoSettingsCard.tsx';
+import type { SnapshotSyncState } from '../hooks/useRealtimeStore.ts';
 
 interface DailySummaryReportProps {
   entries: DailyPageMetric[];
@@ -41,6 +42,8 @@ interface DailySummaryReportProps {
     summary: string;
     config: TelegramAutoScheduleConfig;
   }>;
+  snapshotSyncState?: SnapshotSyncState;
+  onSyncSnapshotNow?: () => Promise<{ persisted: boolean; backend?: string }>;
 }
 
 interface AggregatedPageRow {
@@ -70,6 +73,8 @@ export function DailySummaryReport({
   canEditTelegramConfig = true,
   onUpdateTelegramAutoConfig,
   onTriggerTelegramAutoSend,
+  snapshotSyncState,
+  onSyncSnapshotNow,
 }: DailySummaryReportProps) {
   const [copied, setCopied] = useState(false);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
@@ -463,6 +468,8 @@ export function DailySummaryReport({
             canEditConfig={canEditTelegramConfig}
             onUpdateConfig={onUpdateTelegramAutoConfig}
             onTriggerAutoSend={onTriggerTelegramAutoSend}
+            snapshotSyncState={snapshotSyncState}
+            onSyncSnapshotNow={onSyncSnapshotNow}
           />
         </div>
       )}
